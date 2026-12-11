@@ -321,16 +321,71 @@ mw.StatusString.Set("Ready")
 
 ### Data Connector
 
-The `dataconnector` subpackage provides a publisher-listener pattern for reactive
-UI updates.
+The `dataconnector` subpackage provides the publisher/listener pattern that
+powers reactive updates across wesktop (`ActionItem`, ribbons, menus, dashboard
+charts, widget refreshers).
+
+| Type | Role |
+|------|------|
+| `DataPublisher` / `DataPublisherBase` | Notifies registered listeners when data changes (`NewDataAvaliable()`) and manages the listener set |
+| `DataListener` / `DataListenerBase` | Receives notifications through `NewDataReader()`; embed the base for `StopListening()` / `IsListening()` |
+
+Notifications are push-then-pull: the publisher signals *that* data changed,
+and each listener fetches the fresh state inside `NewDataReader()`. A listener
+whose callback returns `false` is unregistered automatically at the end of the
+notification pass, so dead listeners clean themselves out of every publisher
+they were registered with — no one needs to carry publisher references around.
 
 ```go
 import "github.com/acs48/wesktop/dataconnector"
 
-publisher := &dataconnector.DataPublisherBase{}
-publisher.AddListener(listener)
-publisher.NewDataAvaliable()
+type Gauge struct {
+    dataconnector.DataListenerBase // provides StopListening() / IsListening()
+}
+
+func (g *Gauge) NewDataReader() bool {
+    if !g.IsListening() {
+        return false // publisher unregisters g after this pass
+    }
+    // pull fresh data from the publisher and refresh the UI
+    return true
+}
+
+pub := &dataconnector.DataPublisherBase{}
+g := &Gauge{}
+
+pub.AddListener(g)
+pub.NewDataAvaliable() // notifies all registered listeners
+
+g.StopListening()      // listener-side teardown: no publisher reference needed,
+                       // g is auto-removed on the next notification pass
 ```
+
+**Why not `fyne.io/fyne/v2/data/binding`?** With Fyne's bindings, every
+subscriber must hold a reference to the binding *and* to the exact listener
+token and remember to call `RemoveListener` before it dies — if it doesn't,
+the binding keeps a strong reference to the dead widget forever. `dataconnector`
+inverts the cleanup direction: the listener declares its own death
+(`StopListening()`, or returning `false` from `NewDataReader()`) and the
+publisher sweeps it away. This removes the reference bookkeeping that makes
+long-lived data sources prone to leaking short-lived UI objects. Bindings are
+still the better fit when you need typed values or `bind` combinators;
+`dataconnector` is for "tell me that something changed, I'll go read it."
+
+The publisher is safe for concurrent use: `AddListener`, `RemoveListener` and
+`StopListening` may be called from other goroutines and even from inside a
+`NewDataReader()` callback (see the package documentation for the full
+notification contract). `RemoveListener` unregisters all registrations of a
+listener. Use `RemoveListener` when you need deterministic release — the
+automatic sweep happens on the next notification. The method name
+`NewDataAvaliable` is a legacy spelling kept for API compatibility.
+
+`dataconnector` itself has **no Fyne dependency**: callbacks run on the
+goroutine that called `NewDataAvaliable()`, so the pattern also works in plain
+Go programs (background data pumps, headless services). Listeners that touch
+Fyne UI state are responsible for wrapping the UI part of their `NewDataReader()`
+in `fyne.Do` — the package intentionally does no thread marshalling for you
+(see the package documentation for the `DoAndWait` deadlock caveat).
 
 ### Dashboards
 
