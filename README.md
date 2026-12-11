@@ -1,0 +1,447 @@
+# wesktop
+
+A Fyne-based collection of layouts, widgets, and utilities for building desktop
+user interfaces — natively or as a browser (WASM/JS) app, from the same code.
+
+The name is a blend of **web** + **desktop**: write your UI once and target both
+a native executable and the browser with almost no code changes.
+
+[![Go Reference](https://pkg.go.dev/badge/github.com/acs48/wesktop.svg)](https://pkg.go.dev/github.com/acs48/wesktop)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [Components](#components)
+  - [Layouts](#layouts)
+  - [Widgets](#widgets)
+  - [Utilities](#utilities)
+  - [Data Connector](#data-connector)
+  - [Dashboards](#dashboards)
+  - [Markdown Renderer](#markdown-renderer)
+- [Building for the Web (WASM)](#building-for-the-web-wasm)
+- [Usage Examples](#usage-examples)
+- [API Reference](#api-reference)
+- [License](#license)
+
+---
+
+## Overview
+
+**wesktop** provides building blocks for complex applications built with the
+[Fyne](https://fyne.io/) toolkit. It is designed around three core principles:
+
+1. **Reactivity** - The `DataListener`/`DataPublisher` pattern lets widgets update
+   automatically when underlying data changes.
+2. **Composability** - Components like `ActionItem`, `Ribbon`, `MiniWidget`, and
+   `SideBar` work together in a consistent application shell.
+3. **Flexibility** - Custom layouts fill the gaps left by Fyne's standard layouts,
+   enabling precise control over object sizing and positioning.
+
+The toolkit is pure Go and runs on Windows, Linux, and the browser via
+`GOOS=js GOARCH=wasm`. Platform-specific behavior (clipboard, file pickers,
+save dialogs) is isolated behind build tags so the same UI code targets both a
+desktop binary and a WASM bundle.
+
+---
+
+## Installation
+
+```bash
+go get github.com/acs48/wesktop
+```
+
+Then import it in your Go code:
+
+```go
+import "github.com/acs48/wesktop"
+```
+
+### Requirements
+
+- Go 1.25 or later
+- [Fyne v2](https://fyne.io/)
+
+---
+
+## Quick Start
+
+The fastest way to create a full application shell (ribbon toolbar, sidebar,
+status bar) is with `MainWindow`:
+
+```go
+package main
+
+import (
+    "fyne.io/fyne/v2"
+    "fyne.io/fyne/v2/app"
+    "fyne.io/fyne/v2/theme"
+
+    "github.com/acs48/wesktop"
+)
+
+func main() {
+    a := app.New()
+    a.Settings().SetTheme(theme.DefaultTheme())
+
+    // Create a main window with ribbon, sidebar, and status bar
+    mw := wesktop.NewMainWindow(a, "My App")
+
+    // Create a ribbon tab with actions
+    actions := wesktop.NewActionItem("Home", "Home ribbon", false, false,
+        []fyne.Resource{theme.HomeIcon()}, false, false, false, 0, nil,
+        []*wesktop.ActionItem{
+            wesktop.NewActionItem("New", "Create new", true, false,
+                []fyne.Resource{theme.DocumentIcon()}, false, false, false, 0,
+                func(i int) { /* handle tap */ }, nil),
+            wesktop.NewActionItem("Open", "Open file", true, false,
+                []fyne.Resource{theme.FolderOpenIcon()}, false, false, false, 0,
+                func(i int) { /* handle tap */ }, nil),
+        },
+    )
+
+    ribbon := wesktop.NewRibbonFromActionItem(actions, 60, 20, 2, 2,
+        mw.StatusString, mw.Window)
+    mw.AddRibbonTab(ribbon.GetTabItem())
+
+    mw.Window.Resize(fyne.NewSize(800, 600))
+    mw.Window.ShowAndRun()
+}
+```
+
+---
+
+## Components
+
+### Layouts
+
+Custom Fyne-compatible layouts for use with `container.New(layout, objects...)`.
+
+| Layout | Description |
+|--------|-------------|
+| `PaddedBox` | Two objects: background fills container, foreground centered with padding |
+| `MaxMinBox` | Two objects: first fills container, second sized to MinSize and centered |
+| `MaxMaxBox` | Two objects: both fill the entire container |
+| `ShadowedLayout` | Two objects: content with an offset shadow rectangle behind it |
+| `EquallySpacedUnpaddedHBox/VBox` | All objects get equal space on the expanding axis, no padding |
+| `EquallySpacedPaddedHBox/VBox` | All objects get equal space with Fyne padding between them |
+| `ExpandingFirstUnpaddedHBox/VBox` | First object expands to fill remaining space |
+| `ExpandingLastUnpaddedHBox/VBox` | Last object expands to fill remaining space |
+| `ExpandingFirstPaddedHBox/VBox` | First object expands with padding |
+| `ExpandingLastPaddedVBox/HBox` | Last object expands with padding |
+| `GiveUpLastExpandingUnpaddedHBox/VBox` | Last object is sacrificed (zero size) when space is insufficient |
+| `StackFixedRatioUnpadded/Padded` | Stacked layout maintaining a fixed aspect ratio |
+| `StackPadded` | Stacked layout with padding |
+| `GridWithSizedColumns` | Grid layout with configurable column count and relative widths |
+
+**Example: Using PaddedBox**
+
+```go
+bg := canvas.NewRectangle(theme.Color(theme.ColorNameButton))
+label := widget.NewLabel("Centered")
+c := container.New(&wesktop.PaddedBox{}, bg, label)
+```
+
+### Widgets
+
+#### SizableLabel
+
+A label with configurable text size, optional truncation, multiline support, and
+custom colors.
+
+```go
+label := wesktop.NewSizableLabel(
+    "Hello World",                       // text
+    24.0,                                // font size
+    false,                               // truncate
+    true,                                // multiline
+    theme.Color(theme.ColorNameForeground), // text color
+    color.Transparent,                   // background color
+    false,                               // use system text size
+    fyne.TextStyle{Bold: true},          // text style
+    myCanvas,                            // canvas (for text measurement)
+)
+label.SetText("New text")
+label.Refresh()
+```
+
+#### FlexButton
+
+A highly customizable button supporting icons, text, tooltips, and reactive data
+binding via `FlexButtonRefresher`.
+
+```go
+btn := wesktop.NewFlexButton(
+    "Save",                                    // text
+    []fyne.Resource{theme.DocumentSaveIcon()}, // icons
+    false,   // text/icon horizontal
+    false,   // compress text
+    false,   // image padded
+    false,   // has more icon
+    false,   // more icon below
+    60.0,    // full height
+    20.0,    // text height
+    canvas,  // canvas
+    func(state int) { /* on tap */ },          // callback
+    nil,     // refresher (optional)
+    nil,     // tooltip binding (optional)
+)
+```
+
+**With ActionItem binding:**
+
+```go
+action := wesktop.NewActionItem("Toggle", "", true, false,
+    []fyne.Resource{theme.RadioButtonIcon(), theme.RadioButtonCheckedIcon()},
+    false, false, false, 0, nil, nil)
+btn := wesktop.NewFlexButtonFromActionItem(action, false, false, false, false, 60, 20, canvas, nil)
+```
+
+#### MiniWidget
+
+A compact container with an optional header bar containing minimize, close, move,
+and more buttons.
+
+```go
+mw := wesktop.NewMiniWidget(
+    "Panel Title",    // header
+    true,             // header on top
+    30.0,             // header height
+    myContent,        // content
+    true,             // shadowed
+    true, func(minimized bool) { /* on minimize */ },
+    true, func() { /* on close */ },
+    false, nil, nil,  // move up/down
+    false, nil,       // more button
+    nil,              // refresher
+    canvas,
+)
+```
+
+#### Ribbon
+
+A ribbon-style toolbar built from an `ActionItem` hierarchy.
+
+```go
+ribbon := wesktop.NewRibbonFromActionItem(
+    rootAction,      // *ActionItem hierarchy
+    60.0,            // full ribbon height
+    20.0,            // text/button size
+    2,               // number of lines
+    2,               // columns per line
+    statusBinding,   // binding.String (optional)
+    window,          // fyne.Window
+)
+```
+
+#### SideBar
+
+A vertical sidebar that holds `MiniWidget` instances.
+
+```go
+sideBar := wesktop.NewSideBar(mw1, mw2, mw3)
+```
+
+#### ListableSearchableWidget
+
+A scrollable list with a search bar.
+
+```go
+listWidget := wesktop.NewListableSearchableWidget(myDataSource)
+```
+
+#### DateTimePicker
+
+A date and time picker widget.
+
+```go
+picker := wesktop.NewDateTimePicker(func(t time.Time) {
+    fmt.Printf("Selected: %v\n", t)
+})
+```
+
+#### ShadowedWidget
+
+Wraps any Fyne canvas object with a shadow effect.
+
+```go
+shadowed := wesktop.NewShadowedWidget(myWidget)
+```
+
+### Utilities
+
+#### ActionItem
+
+The central data model for menus and ribbons. Represents a hierarchical action
+with name, description, icons, disabled/hidden state, and a trigger callback.
+Implements `DataPublisher` for reactive UI updates.
+
+```go
+action := wesktop.NewActionItem(
+    "Save",              // name
+    "Save current file", // description
+    true,                // actionable
+    false,               // show name on button
+    []fyne.Resource{theme.DocumentSaveIcon()}, // icons
+    false,               // is container
+    false,               // disabled
+    false,               // hidden
+    0,                   // state (icon index)
+    func(i int) { /* trigger */ },             // callback
+    []*ActionItem{...},  // sub-actions
+)
+
+action.SetState(1)    // change icon state
+action.Disable(true)  // disable
+action.Hide(true)     // hide
+```
+
+#### ActionableMenu
+
+Converts an `ActionItem` hierarchy into a `fyne.Menu` with reactive updates.
+
+```go
+menu := wesktop.NewActionableMenuItem(rootAction, nil, nil)
+fyneMenu := menu.GetMenu()
+```
+
+#### MainWindow
+
+A pre-built application shell with ribbon tabs, sidebar with mini widgets, and
+dual status/message bars.
+
+```go
+mw := wesktop.NewMainWindow(a, "My App")
+mw.AddRibbonTab(ribbon.GetTabItem())
+mw.AddLeftTab("Panel", theme.HomeIcon(), []*MiniWidget{mw1, mw2}, content)
+mw.StatusString.Set("Ready")
+```
+
+### Data Connector
+
+The `dataconnector` subpackage provides a publisher-listener pattern for reactive
+UI updates.
+
+```go
+import "github.com/acs48/wesktop/dataconnector"
+
+publisher := &dataconnector.DataPublisherBase{}
+publisher.AddListener(listener)
+publisher.NewDataAvaliable()
+```
+
+### Dashboards
+
+The `dashboards` subpackage provides chart and gauge widgets for building web and
+desktop dashboards. Works with both desktop and WASM targets.
+
+```go
+import "github.com/acs48/wesktop/dashboards"
+```
+
+| Widget | Description |
+|--------|-------------|
+| **BarGraph** | Vertical or horizontal bar chart with animated transitions, auto-scaling, and custom colors |
+| **Tachometer** | Gauge/tachometer with configurable colored zones, tick marks, and animated needle |
+| **CircularProgress** | Ring/circular progress indicator with percentage display and animated ring |
+| **DonutChart** | Donut/pie chart with optional legend, segment labels, and values |
+| **RadarChart** | Spider/radar chart supporting multiple data series with grid and legend |
+| **BulletGraph** | Performance indicator with qualitative zones, a measure bar, and a target marker |
+| **SparkLine** | Line/area chart with 4 modes (line, line+points, filled area, smooth area), grid, labels, min/max markers, and animated drawing |
+| **KPICard** | Summary metric card with large value display, delta indicator (up/down/neutral), trend sparkline, status coloring, and animated value transitions |
+
+**BarGraph Example:**
+
+```go
+barGraph := dashboards.NewBarGraph("Sales", dashboards.BarOrientationVertical)
+barGraph.SetScaleMax(100)
+barGraph.SetEntries([]dashboards.BarEntry{
+    {Label: "Jan", Value: 20, Color: color.NRGBA{R: 70, G: 130, B: 180, A: 255}},
+    {Label: "Feb", Value: 40, Color: color.NRGBA{R: 70, G: 130, B: 180, A: 255}},
+    {Label: "Mar", Value: 60, Color: color.NRGBA{R: 70, G: 130, B: 180, A: 255}},
+})
+// Auto-scale (max based on highest bar): barGraph.SetScaleMax(0)
+```
+
+**Tachometer Example:**
+
+```go
+tacho := dashboards.NewTachometer("Speed", 0, 240, 120)
+tacho.SetUnit(" km/h")
+tacho.AddZone(0, 120, color.NRGBA{R: 50, G: 200, B: 50, A: 255})
+tacho.AddZone(120, 180, color.NRGBA{R: 255, G: 200, B: 50, A: 255})
+tacho.AddZone(180, 240, color.NRGBA{R: 220, G: 50, B: 50, A: 255})
+```
+
+See the [`example_dashboards`](example_dashboards/) directory for a complete
+working demo, and [dashboards/README.md](dashboards/README.md) for full details.
+
+### Markdown Renderer
+
+The `markdownrenderer` subpackage renders Markdown (via
+[goldmark](https://github.com/yuin/goldmark)) into Fyne canvas objects, including
+tables and code blocks.
+
+```go
+import "github.com/acs48/wesktop/markdownrenderer"
+
+view := markdownrenderer.NewMarkdownContainer(source, myWindow)
+```
+
+---
+
+## Building for the Web (WASM)
+
+wesktop keeps its WASM and native builds in sync through build-tag-separated
+files (clipboard, picker, save). To produce a browser bundle:
+
+```bash
+GOOS=js GOARCH=wasm go build -o web/app.wasm ./example_widgets
+```
+
+Then serve `app.wasm` together with Fyne's `wasm_exec.js` (copy it with
+`cp "$(go env GOROOT)/misc/wasm/wasm_exec.js" web/`). The same code also builds
+for a native desktop target with a plain `go build`.
+
+---
+
+## Usage Examples
+
+Each example can be run independently:
+
+| Example | Command |
+|---------|---------|
+| Layouts | `go run ./example_layouts` |
+| Widgets | `go run ./example_widgets` |
+| Ribbon | `go run ./example_ribbon` |
+| Form Generator | `go run ./example_formgen` |
+| DateTimePicker | `go run ./example_datetimepicker` |
+| Dashboards | `go run ./example_dashboards` |
+
+---
+
+## API Reference
+
+For the complete API documentation, see
+[pkg.go.dev](https://pkg.go.dev/github.com/acs48/wesktop).
+
+---
+
+## Author
+
+Carlo Seghi ([@acs48](https://github.com/acs48)).
+
+## License
+
+This project is licensed under the MIT License - see the
+[LICENSE](LICENSE) file for details.
+
+### Third-Party Notices
+
+Portions of `utility_formgen.go` (the extended duration parsing/formatting
+helpers) are derived from the Go standard library `time` package and are
+used under the Go BSD-3-Clause license, Copyright (c) 2009 The Go Authors.
+See the [NOTICE](NOTICE) file and the attribution comment in that source
+file for the full license text.

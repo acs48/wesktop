@@ -1,0 +1,11 @@
+# Normalize line endings: store LF in the repo, avoid CRLF churn on checkout.
+* text=auto eol=lf
+
+# Binary assets - never rewrite
+*.png binary
+*.gif binary
+*.ico binary
+*.wasm binary
+*.exe binary
+*.zip binary
+*.vec binary

@@ -1,0 +1,18 @@
+wesktop
+Copyright (c) 2026 Carlo Seghi (https://github.com/acs48)
+
+Portions of this software are derived from the Go standard library and are
+used under the Go BSD-3-Clause license:
+
+  - utility_formgen.go: duration parsing/formatting helpers
+    (errLeadingInt, leadingInt, leadingFraction, unitMap,
+     ParseDurationExtended, formatDuration, fmtFrac, fmtInt),
+    adapted from time/duration.go and time/format.go.
+
+        Copyright (c) 2009 The Go Authors. All rights reserved.
+
+    License text: https://golang.org/LICENSE
+    Contributors: https://golang.org/CONTRIBUTORS
+
+The remainder of this project is licensed under the MIT License; see the
+LICENSE file for details.

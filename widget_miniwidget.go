@@ -1,0 +1,458 @@
+// wesktop - web and desktop UI toolkit built on the Fyne toolkit.
+// Copyright (c) 2026 Carlo Seghi (https://github.com/acs48)
+// SPDX-License-Identifier: MIT
+// Project: https://github.com/acs48/wesktop
+// Licensed under the MIT License; see the LICENSE file for details.
+
+package wesktop
+
+import (
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
+	"github.com/acs48/wesktop/dataconnector"
+)
+
+type MiniWidgetRefresher interface {
+	dataconnector.DataPublisher
+
+	GetName() string
+	SetName(string)
+
+	IsDisabled() bool
+	Disable(bool)
+
+	IsMinimized() bool
+	Minimize(bool)
+
+	IsHidden() bool
+	Hide(bool)
+}
+
+// MiniWidget is a Fyne compatible widget. It represents a miniaturized widget structure in the GUI
+// which can be adapted to multiple usages, such as menu ribbons, sidebars, etc.
+// It's ideal for use-cases like notifications, small data charts, or compact control elements.
+// It can be configured with a header or footer area, with close, minimize, move up and move down buttons
+// An instance of a MiniWidget can be created with the factory NewMiniWidget
+type MiniWidget struct {
+	widget.DisableableWidget
+
+	dataconnector.DataListenerBase
+	refresher MiniWidgetRefresher
+
+	mainContainer   *fyne.Container
+	widContainer    *fyne.Container
+	boxContainer    *fyne.Container
+	shadowContainer *fyne.Container
+	headerContainer *fyne.Container
+
+	headerSize  float32
+	headerLabel *SizableLabel
+	headerOnTop bool
+
+	separator           *widget.Separator
+	externalContent     fyne.CanvasObject
+	extContentContainer *fyne.Container
+
+	mBackground *canvas.Rectangle
+	mShadow     *canvas.Rectangle
+
+	//disabler  binding.Bool
+	///texter    binding.String
+	//closer    binding.Bool
+	//minimizer binding.Int
+
+	OnMinimize  func(bool)
+	minimizeBtn *FlexButton
+	minimized   bool
+
+	OnClose  func()
+	closeBtn *FlexButton
+
+	OnMoveUp  func(object *MiniWidget)
+	moveUpBtn *FlexButton
+
+	OnMoveDown  func(object *MiniWidget)
+	moveDownBtn *FlexButton
+
+	OnMore      func(object fyne.CanvasObject)
+	mMoreButton *FlexButton
+}
+
+// NewMiniWidget is a factory function that creates and initializes a new MiniWidget.
+//
+// The function accepts the following parameters:
+//
+//	header: a string that sets the header of the MiniWidget.
+//	headerOnTop: a bool that determines if the header should be on top or bottom of the MiniWidget.
+//	headerSize: a float32 that sets the size of the header.
+//	content: a fyne.CanvasObject which represents the content of the MiniWidget.
+//	shadowed: a bool to enable or disable shadow for the MiniWidget.
+//	showMinimize: a bool to show or hide minimize functionality for the MiniWidget.
+//	onMinimize: a callback function that gets executed when the MiniWidget is minimized.
+//	showClose: a bool to show or hide close functionality for the MiniWidget.
+//	onClose: a callback function that gets executed when the MiniWidget is closed.
+//	showMove: a bool to enable or disable movement functionality for the MiniWidget.
+//	onMoveUp: a callback function that gets executed when the MiniWidget is moved upwards.
+//	onMoveDown: a callback function that gets executed when the MiniWidget is moved downwards.
+//	showMore: a bool to enable or disable more functionality for the MiniWidget.
+//	onMore: a callback function that gets executed when the more button on the MiniWidget is clicked.
+//	texter: a binding.String instance to bind header text to the MiniWidget.
+//	disabler: a binding.Bool instance to disable the MiniWidget.
+//	closer: a binding.Bool instance to bind custom close function to the MiniWidget.
+//	minimizer: a binding.Int instance to bind custom minimize function to the MiniWidget.
+//	mCanvas: a fyne.Canvas instance where the MiniWidget will be drawn.
+//
+// This function returns a pointer to a fully initialized MiniWidget.
+func NewMiniWidget(header string, headerOnTop bool, headerSize float32,
+	content fyne.CanvasObject, shadowed bool,
+	showMinimize bool, onMinimize func(bool), showClose bool, onClose func(), showMove bool, onMoveUp func(miniWidget *MiniWidget), onMoveDown func(miniWidget *MiniWidget), showMore bool, onMore func(fyne.CanvasObject),
+	refresher MiniWidgetRefresher, mCanvas fyne.Canvas) *MiniWidget {
+	t := &MiniWidget{
+		externalContent:     content,
+		extContentContainer: container.NewStack(),
+
+		headerSize:      headerSize,
+		headerOnTop:     headerOnTop,
+		headerLabel:     NewSizableLabel(header, headerSize, false, false, theme.Color(theme.ColorNameForeground), theme.Color(theme.ColorNameButton), true, fyne.TextStyle{Bold: true}, mCanvas),
+		headerContainer: container.New(&ExpandingFirstUnpaddedHBox{}),
+
+		mBackground: canvas.NewRectangle(theme.Color(theme.ColorNameBackground)),
+		separator:   widget.NewSeparator(),
+
+		refresher: refresher,
+
+		OnClose:    onClose,
+		OnMinimize: onMinimize,
+		OnMoveUp:   onMoveUp,
+		OnMoveDown: onMoveDown,
+		OnMore:     onMore,
+
+		minimized: false,
+	}
+	t.ExtendBaseWidget(t)
+
+	if t.refresher != nil {
+		t.refresher.AddListener(t)
+		t.NewDataReader()
+	}
+
+	t.mBackground.StrokeColor = theme.Color(theme.ColorNameInputBorder) // was colornamefocus
+	t.mBackground.FillColor = theme.Color(theme.ColorNameBackground)
+	t.mBackground.StrokeWidth = 2.
+
+	t.headerContainer.Add(t.headerLabel)
+
+	t.moveUpBtn = NewFlexButton("", []fyne.Resource{theme.MoveUpIcon()}, false, true, false, false, false, headerSize, 0., mCanvas, func(int) {
+		if t.OnMoveUp != nil {
+			t.OnMoveUp(t)
+		}
+	}, nil, nil)
+	t.moveDownBtn = NewFlexButton("", []fyne.Resource{theme.MoveDownIcon()}, false, true, false, false, false, headerSize, 0., mCanvas, func(int) {
+		if t.OnMoveDown != nil {
+			t.OnMoveDown(t)
+		}
+	}, nil, nil)
+	t.headerContainer.Add(t.moveUpBtn)
+	t.headerContainer.Add(t.moveDownBtn)
+	if !showMove {
+		t.moveUpBtn.Hide()
+		t.moveDownBtn.Hide()
+	}
+
+	t.mMoreButton = NewFlexButton("", []fyne.Resource{theme.MoreVerticalIcon()}, false, true, false, false, false, headerSize, 0., mCanvas, nil, nil, nil)
+	t.headerContainer.Add(t.mMoreButton)
+	if !showMore {
+		t.mMoreButton.Hide()
+	}
+	t.mMoreButton.OnTapped = func(int) {
+		if t.OnMore != nil {
+			t.OnMore(t.mMoreButton)
+		}
+	}
+
+	t.minimizeBtn = NewFlexButton("", []fyne.Resource{theme.ContentRemoveIcon(), theme.ContentAddIcon()}, false, true, false, false, false, headerSize, 0., mCanvas, nil, nil, nil)
+	t.minimizeBtn.OnTapped = func(state int) {
+		if state == 1 {
+			if t.refresher != nil {
+				t.refresher.Minimize(false)
+			}
+			t.minimizeBtn.mState = 0
+			t.minimizeBtn.Refresh()
+			t.minimized = false
+		} else {
+			if t.refresher != nil {
+				t.refresher.Minimize(true)
+			}
+			t.minimizeBtn.mState = 1
+			t.minimizeBtn.Refresh()
+			t.minimized = true
+		}
+		if t.OnMinimize != nil {
+			t.OnMinimize(state == 1)
+		}
+		t.Refresh()
+	}
+	t.headerContainer.Add(t.minimizeBtn)
+	if !showMinimize {
+		t.minimizeBtn.Hide()
+	}
+
+	t.closeBtn = NewFlexButton("", []fyne.Resource{theme.ContentClearIcon()}, false, true, false, false, false, headerSize, 0., mCanvas, func(int) {
+		//t.Hide()
+		if t.refresher != nil {
+			t.refresher.Hide(true)
+		}
+
+		if t.OnClose != nil {
+			t.OnClose()
+		}
+	}, nil, nil)
+	t.headerContainer.Add(t.closeBtn)
+	if !showClose {
+		t.closeBtn.Hide()
+	}
+
+	if headerOnTop {
+		t.widContainer = container.New(&ExpandingLastUnpaddedVBox{}, t.headerContainer, t.separator, t.extContentContainer)
+	} else {
+		t.widContainer = container.New(&ExpandingFirstUnpaddedVBox{}, t.extContentContainer, t.separator, t.headerContainer)
+	}
+
+	t.boxContainer = container.New(&PaddedBox{}, t.mBackground, t.widContainer)
+
+	if shadowed {
+		t.mShadow = canvas.NewRectangle(theme.Color(theme.ColorNameShadow))
+		t.shadowContainer = container.New(&ShadowedLayout{}, t.mShadow, t.boxContainer)
+	} else {
+		t.shadowContainer = t.boxContainer
+	}
+
+	t.mainContainer = t.shadowContainer
+
+	t.extContentContainer.Add(t.externalContent)
+
+	t.NewDataReader()
+
+	return t
+}
+
+func NewMiniWidgetFromActionItem2(header string, headerOnTop bool, headerSize float32, shadowed bool,
+	showMinimize bool, onMinimize func(bool), showClose bool, onClose func(), showMove bool, onMoveUp func(miniWidget *MiniWidget), onMoveDown func(miniWidget *MiniWidget), showMore bool, onMore func(fyne.CanvasObject),
+	item *ActionItem, mCanvas fyne.Canvas) *MiniWidget {
+	t := &MiniWidget{
+		externalContent:     nil,
+		extContentContainer: container.NewStack(),
+
+		headerOnTop:     headerOnTop,
+		headerSize:      headerSize,
+		headerLabel:     NewSizableLabel(header, headerSize, false, false, theme.Color(theme.ColorNameForeground), theme.Color(theme.ColorNameButton), true, fyne.TextStyle{Bold: true}, mCanvas),
+		headerContainer: container.New(&ExpandingFirstUnpaddedHBox{}),
+		mBackground:     canvas.NewRectangle(theme.Color(theme.ColorNameBackground)),
+		separator:       widget.NewSeparator(),
+
+		OnClose:    onClose,
+		OnMinimize: onMinimize,
+		OnMoveUp:   onMoveUp,
+		OnMoveDown: onMoveDown,
+		OnMore:     onMore,
+
+		refresher: item,
+	}
+	t.ExtendBaseWidget(t)
+
+	item.AddListener(t)
+
+	t.mBackground.StrokeColor = theme.Color(theme.ColorNameInputBorder) //ColorNameFocus
+	t.mBackground.FillColor = theme.Color(theme.ColorNameBackground)
+	t.mBackground.StrokeWidth = 2.
+
+	t.headerContainer.Add(t.headerLabel)
+
+	t.moveUpBtn = NewFlexButton("", []fyne.Resource{theme.MoveUpIcon()}, false, true, false, false, false, headerSize, 0., mCanvas, func(int) {
+		if t.OnMoveUp != nil {
+			t.OnMoveUp(t)
+		}
+	}, nil, nil)
+	t.moveDownBtn = NewFlexButton("", []fyne.Resource{theme.MoveDownIcon()}, false, true, false, false, false, headerSize, 0., mCanvas, func(int) {
+		if t.OnMoveDown != nil {
+			t.OnMoveDown(t)
+		}
+	}, nil, nil)
+	t.headerContainer.Add(t.moveUpBtn)
+	t.headerContainer.Add(t.moveDownBtn)
+	if !showMove {
+		t.moveUpBtn.Hide()
+		t.moveDownBtn.Hide()
+	}
+
+	t.mMoreButton = NewFlexButton("", []fyne.Resource{theme.MoreVerticalIcon()}, false, true, false, false, false, headerSize, 0., mCanvas, nil, nil, nil)
+	t.headerContainer.Add(t.mMoreButton)
+	if !showMore {
+		t.mMoreButton.Hide()
+	}
+	t.mMoreButton.OnTapped = func(int) {
+		if t.OnMore != nil {
+			t.OnMore(t.mMoreButton)
+		}
+	}
+
+	t.minimizeBtn = NewFlexButton("", []fyne.Resource{theme.ContentRemoveIcon(), theme.ContentAddIcon()}, false, true, false, false, false, headerSize, 0., mCanvas, nil, nil, nil)
+	t.minimizeBtn.OnTapped = func(state int) {
+		if state == 1 {
+			t.refresher.Minimize(false)
+			t.minimizeBtn.mState = 0
+			t.minimizeBtn.Refresh()
+		} else {
+			t.refresher.Minimize(true)
+			t.minimizeBtn.mState = 1
+			t.minimizeBtn.Refresh()
+		}
+		if t.OnMinimize != nil {
+			t.OnMinimize(state == 1)
+		}
+		t.Refresh()
+	}
+	t.headerContainer.Add(t.minimizeBtn)
+	if !showMinimize {
+		t.minimizeBtn.Hide()
+	}
+
+	t.closeBtn = NewFlexButton("", []fyne.Resource{theme.ContentClearIcon()}, false, true, false, false, false, headerSize, 0., mCanvas, func(int) {
+		if t.refresher != nil {
+			t.refresher.Hide(true)
+		}
+
+		if t.OnClose != nil {
+			t.OnClose()
+		}
+	}, nil, nil)
+	t.headerContainer.Add(t.closeBtn)
+	if !showClose {
+		t.closeBtn.Hide()
+	}
+
+	if headerOnTop {
+		t.widContainer = container.New(&ExpandingLastUnpaddedVBox{}, t.headerContainer, t.separator, t.extContentContainer)
+	} else {
+		t.widContainer = container.New(&ExpandingFirstUnpaddedVBox{}, t.extContentContainer, t.separator, t.headerContainer)
+	}
+
+	t.boxContainer = container.New(&PaddedBox{}, t.mBackground, t.widContainer)
+
+	if shadowed {
+		t.mShadow = canvas.NewRectangle(theme.Color(theme.ColorNameShadow))
+		t.shadowContainer = container.New(&ShadowedLayout{}, t.mShadow, t.boxContainer)
+	} else {
+		t.shadowContainer = t.boxContainer
+	}
+
+	t.mainContainer = t.shadowContainer
+
+	//t.NewDataReader()
+
+	return t
+
+}
+
+func (t *MiniWidget) SetContent(content fyne.CanvasObject) {
+	t.extContentContainer.RemoveAll()
+	t.extContentContainer.Add(content)
+	//t.Refresh()
+}
+
+func (t *MiniWidget) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(t.mainContainer)
+}
+
+func (t *MiniWidget) MinSize() fyne.Size {
+	return t.mainContainer.MinSize()
+}
+
+func (t *MiniWidget) Refresh() {
+	if t.mShadow != nil {
+		t.mShadow.StrokeColor = theme.Color(theme.ColorNameShadow)
+		t.mShadow.FillColor = theme.Color(theme.ColorNameShadow)
+		t.mShadow.Refresh()
+	}
+
+	if t.minimized {
+		if t.externalContent != nil {
+			t.externalContent.Hide()
+		}
+		t.separator.Hide()
+		t.minimizeBtn.mState = 1
+
+	} else {
+		if t.externalContent != nil {
+			t.externalContent.Show()
+		}
+		t.separator.Show()
+		t.minimizeBtn.mState = 0
+	}
+	t.minimizeBtn.Refresh()
+
+	//t.mBackground.SetMinSize(t.widContainer.MinSize().Add(fyne.NewDelta(6., 6.)))
+	t.mBackground.StrokeColor = theme.Color(theme.ColorNameInputBorder) //ColorNameFocus
+	t.mBackground.FillColor = theme.Color(theme.ColorNameBackground)
+	t.mBackground.StrokeWidth = 2.
+
+	t.separator.Refresh()
+	if t.externalContent != nil {
+		t.externalContent.Refresh()
+	}
+	t.headerContainer.Refresh()
+	t.mBackground.Refresh()
+
+	t.headerLabel.mTextColor = theme.Color(theme.ColorNameForeground)
+	t.headerLabel.mBackgroundColor = theme.Color(theme.ColorNameButton)
+	t.headerLabel.Refresh()
+}
+
+func (t *MiniWidget) NewDataReader() bool {
+	if t.refresher == nil {
+		t.StopListening()
+		return false
+	}
+
+	d := t.refresher.IsDisabled()
+	if d {
+		t.Disable()
+	} else {
+		t.Enable()
+	}
+
+	d = t.refresher.IsHidden()
+	if d {
+		t.Hide()
+	} else {
+		t.Show()
+	}
+
+	t.minimized = t.refresher.IsMinimized()
+
+	name := t.refresher.GetName()
+	if t.headerLabel.mText.Text != name {
+		t.headerLabel.mText.Text = name
+	}
+
+	t.Refresh()
+
+	return t.IsListening()
+}
+
+func (t *MiniWidget) Minimize(minimized bool) {
+	t.minimized = minimized
+	t.Refresh()
+}
+
+func (t *MiniWidget) IsMinimized() bool {
+	return t.minimized
+}
+
+func (t *MiniWidget) SetHeader(header string) {
+	t.headerLabel.SetText(header)
+	t.Refresh()
+}
