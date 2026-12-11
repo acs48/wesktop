@@ -67,3 +67,6 @@ __debug_bin*
 
 # Kilo Code assistant harness
 .kilo/
+
+# Local personal backlog - never publish
+actionitem.md
