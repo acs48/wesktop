@@ -644,6 +644,8 @@ func (t *Tachometer) valueString() string {
 	return result
 }
 
+var _ desktop.Hoverable = (*Tachometer)(nil)
+
 // MouseIn is called when the mouse enters the widget.
 func (t *Tachometer) MouseIn(*desktop.MouseEvent) {}
 

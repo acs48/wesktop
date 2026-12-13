@@ -888,6 +888,8 @@ func (r *RadarChart) Refresh() {
 	r.BaseWidget.Refresh()
 }
 
+var _ desktop.Hoverable = (*RadarChart)(nil)
+
 // MouseIn implements desktop.Hoverable.
 func (r *RadarChart) MouseIn(*desktop.MouseEvent) {
 	r.mIsHovered = false

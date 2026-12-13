@@ -513,6 +513,11 @@ func (t *FlexButton) Refresh() {
 
 }
 
+var (
+	_ fyne.Tappable     = (*FlexButton)(nil)
+	_ desktop.Hoverable = (*FlexButton)(nil)
+)
+
 func (t *FlexButton) Tapped(*fyne.PointEvent) {
 	if t.disposed.Load() {
 		return

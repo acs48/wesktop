@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Carlo Seghi (https://github.com/acs48)
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/acs48/wesktop
-// Licensed under the MIT license; see the LICENSE file for details.
+// Licensed under the MIT License; see the LICENSE file for details.
 
 package dashboards
 

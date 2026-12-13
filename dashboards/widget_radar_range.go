@@ -911,6 +911,8 @@ func (r *RangeRadar) Refresh() {
 	r.BaseWidget.Refresh()
 }
 
+var _ desktop.Hoverable = (*RangeRadar)(nil)
+
 // MouseIn implements desktop.Hoverable.
 func (r *RangeRadar) MouseIn(*desktop.MouseEvent) {
 	r.mIsHovered = false

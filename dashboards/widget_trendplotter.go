@@ -1038,6 +1038,11 @@ func (r *trendPlotterRenderer) colValueFloat(col columnSummary, agg TrendAggrega
 
 // --- Interaction ---
 
+var (
+	_ desktop.Hoverable = (*TrendPlotter)(nil)
+	_ fyne.Focusable    = (*TrendPlotter)(nil)
+)
+
 // MouseIn implements desktop.Hoverable. Focus the plotter so it can receive keyboard
 // zoom/pan commands.
 func (p *TrendPlotter) MouseIn(*desktop.MouseEvent) {

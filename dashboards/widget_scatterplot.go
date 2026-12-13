@@ -493,6 +493,8 @@ func (r *scatterPlotRenderer) positionHover() {
 
 // --- Interaction ---
 
+var _ desktop.Hoverable = (*ScatterPlot)(nil)
+
 // MouseIn implements desktop.Hoverable.
 func (s *ScatterPlot) MouseIn(*desktop.MouseEvent) {
 	s.mIsHovered = true
