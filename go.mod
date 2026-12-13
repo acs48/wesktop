@@ -4,6 +4,7 @@ go 1.25.0
 
 require (
 	fyne.io/fyne/v2 v2.7.4
+	github.com/acs48/logutil v0.1.2
 	github.com/yuin/goldmark v1.8.2
 )
 

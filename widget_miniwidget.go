@@ -7,11 +7,14 @@
 package wesktop
 
 import (
+	"sync/atomic"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/acs48/logutil"
 	"github.com/acs48/wesktop/dataconnector"
 )
 
@@ -41,6 +44,8 @@ type MiniWidget struct {
 
 	dataconnector.DataListenerBase
 	refresher MiniWidgetRefresher
+
+	disposed atomic.Bool // set by Dispose; see Dispose
 
 	mainContainer   *fyne.Container
 	widContainer    *fyne.Container
@@ -89,6 +94,9 @@ type MiniWidget struct {
 //	headerOnTop: a bool that determines if the header should be on top or bottom of the MiniWidget.
 //	headerSize: a float32 that sets the size of the header.
 //	content: a fyne.CanvasObject which represents the content of the MiniWidget.
+//	The MiniWidget takes ownership of content: Dispose disposes the content
+//	tree currently installed (this one or a later SetContent one); do not
+//	reuse content elsewhere after disposing the MiniWidget that holds it.
 //	shadowed: a bool to enable or disable shadow for the MiniWidget.
 //	showMinimize: a bool to show or hide minimize functionality for the MiniWidget.
 //	onMinimize: a callback function that gets executed when the MiniWidget is minimized.
@@ -357,10 +365,42 @@ func NewMiniWidgetFromActionItem2(header string, headerOnTop bool, headerSize fl
 
 }
 
+// SetContent replaces the MiniWidget's external content. The previous content
+// is NOT disposed - it may be owned or reused by the caller; pass trees built
+// by the MiniWidget's owner (see Dispose) or accept leaking the replaced tree.
+// The newly installed content is tracked as the MiniWidget's own content and
+// IS disposed by Dispose.
 func (t *MiniWidget) SetContent(content fyne.CanvasObject) {
+	if t.externalContent != nil {
+		logutil.Debug("miniwidget", "external content replaced; previous content stays caller-owned")
+	}
 	t.extContentContainer.RemoveAll()
 	t.extContentContainer.Add(content)
+	t.externalContent = content
 	//t.Refresh()
+}
+
+// Dispose releases the resources held by the MiniWidget: it disposes its
+// header buttons and the external content currently installed (constructor
+// content or the latest SetContent one) and stops listening to the refresher.
+// It is safe to call multiple times and from any goroutine.
+//
+// Fyne v2.7 never disposes widgets automatically, so a MiniWidget removed
+// from the UI for good (e.g. on a sidebar or ribbon rebuild) must be disposed
+// by its owner, otherwise it stays registered as a listener on the shared
+// refresher and its content keeps receiving notifications.
+func (t *MiniWidget) Dispose() {
+	if t == nil || !t.disposed.CompareAndSwap(false, true) {
+		return
+	}
+	logutil.Debug("miniwidget", "disposed (header buttons + external content: %v)", t.externalContent != nil)
+	t.StopListening()
+	t.minimizeBtn.Dispose()
+	t.closeBtn.Dispose()
+	t.moveUpBtn.Dispose()
+	t.moveDownBtn.Dispose()
+	t.mMoreButton.Dispose()
+	disposeTree(t.externalContent)
 }
 
 func (t *MiniWidget) CreateRenderer() fyne.WidgetRenderer {

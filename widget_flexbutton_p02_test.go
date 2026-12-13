@@ -17,33 +17,34 @@ import (
 	"fyne.io/fyne/v2/theme"
 )
 
-// Acceptance tests for backlog item P0-2 (FlexButton tooltip goroutine leak,
-// mRelPos data race, non-idempotent Dispose, ribbon rebuild leaks).
+// Acceptance tests for backlog item P0-2: the per-button tooltip goroutine
+// leak, the off-thread mRelPos/PopUp data races, the non-idempotent/
+// nil-crashing Dispose, and the goroutine+listener growth on every ribbon
+// rebuild. All must pass under -race after the fix; on the pre-fix tree the
+// leak/dispose/rebuild tests fail and NaturalHoverRacePath trips the race
+// detector (tooltipLoop mutating popup state off the UI thread).
 //
-// Expected status on the UNFIXED tree (red = proves the test can see the bug):
-//   - TestP02TooltipNoGoroutineLeak      FAIL (5 leaked goroutines)
-//   - TestP02DisposeTwiceNoPanic         FAIL (close of closed channel)
-//   - TestP02DisposeWithoutTooltip       FAIL (nil ticker deref)
-//   - TestP02RibbonRebuildNoGrowth       FAIL (~5 goroutines per rebuild)
-//   - TestP02TooltipShowsOnCompressed    shows the popup today (feature works
-//     once a layout pass hides the label) but FAILS under -race: the tooltip
-//     goroutine mutates PopUp/Visible state off the UI thread.
-//   - TestP02MouseMovedRaceDuringTick    passes today; run under -race after
-//     the fix. Note: because MouseMoved re-arms the timer, a tick only fires
-//     after a pointer pause, and the runtime timer edges order pre-pause
-//     writes before the tick read; the deterministic -race repro of the
-//     :275/:545 pair needs a directly armed ticker (shown in the fix session)
-//     and the fix must keep ALL tooltip state on the UI goroutine.
+// Timing uses the tooltipDelay seam; popup-show assertions synchronize via
+// the tooltipProbe channel closed from inside the show callback, which gives
+// the race detector the happens-before edge it needs (the test driver runs
+// fyne.Do callbacks synchronously on the caller goroutine).
 //
-// The manual counterpart is example_flexbutton (served via "fyne serve" for
-// WASM too): publish buttons visibly grow the goroutine counter, hover works
-// but is powered by the racing per-button goroutine.
+// The manual counterpart is example_flexbutton (native and via "fyne serve"
+// for WASM): publish buttons must keep the goroutine counter flat, hover
+// still shows the description popup.
 
 func p02Canvas(t *testing.T) fyne.Canvas {
 	t.Helper()
 	a := test.NewApp()
 	t.Cleanup(a.Quit)
 	return test.NewWindow(nil).Canvas()
+}
+
+func p02ShortDelay(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := tooltipDelay
+	tooltipDelay = d
+	t.Cleanup(func() { tooltipDelay = old })
 }
 
 func p02Button(t *testing.T, canvas fyne.Canvas, text string, compress bool) *FlexButton {
@@ -59,6 +60,37 @@ func p02Button(t *testing.T, canvas fyne.Canvas, text string, compress bool) *Fl
 		}
 	}
 	return btn
+}
+
+func p02Probe(t *testing.T, btn *FlexButton) chan struct{} {
+	t.Helper()
+	probe := make(chan struct{}, 1)
+	btn.tooltipProbe.Store(&probe)
+	return probe
+}
+
+func p02WaitProbe(t *testing.T, probe chan struct{}, msg string) {
+	t.Helper()
+	select {
+	case <-probe:
+	case <-time.After(2 * time.Second):
+		t.Fatal(msg)
+	}
+}
+
+func p02WaitSchedulerIdle(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tooltipClock.mu.Lock()
+		idle := !tooltipClock.running && len(tooltipClock.entries) == 0
+		tooltipClock.mu.Unlock()
+		if idle {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("tooltip scheduler did not quiesce within 2s")
 }
 
 func TestP02TooltipNoGoroutineLeak(t *testing.T) {
@@ -97,7 +129,7 @@ func TestP02DisposeTwiceNoPanic(t *testing.T) {
 }
 
 func TestP02DisposeWithoutTooltip(t *testing.T) {
-	// Empty text → no popup/ticker is ever created; Dispose must still be safe.
+	// Empty text → no popup is ever created; Dispose must still be safe.
 	btn := p02Button(t, p02Canvas(t), "", false)
 
 	defer func() {
@@ -108,27 +140,59 @@ func TestP02DisposeWithoutTooltip(t *testing.T) {
 	btn.Dispose()
 }
 
-func TestP02TooltipShowsOnCompressed(t *testing.T) {
-	btn := p02Button(t, p02Canvas(t), "Compressed label", true)
+func TestP02NaturalHoverRacePath(t *testing.T) {
+	p02ShortDelay(t, 300*time.Millisecond)
+	btn := p02Button(t, p02Canvas(t), "Natural hover", true)
+	probe := p02Probe(t, btn)
 
-	btn.MouseMoved(&desktop.MouseEvent{})
-	time.Sleep(2300 * time.Millisecond)
-
-	if !btn.mPopUp.Visible() {
-		t.Error("tooltip popup did not appear after a 2 s hover of a text-compressed button")
-	}
-}
-
-func TestP02MouseMovedRaceDuringTick(t *testing.T) {
-	btn := p02Button(t, p02Canvas(t), "Race guard", true)
-
-	btn.MouseMoved(&desktop.MouseEvent{})
-	deadline := time.Now().Add(2300 * time.Millisecond)
+	// Jitter via the real MouseMoved gate, then hold still so the armed
+	// countdown can expire; run under -race to catch any off-thread state
+	// access in the show path.
+	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		btn.MouseMoved(&desktop.MouseEvent{})
-		time.Sleep(200 * time.Microsecond)
+		btn.MouseMoved(&desktop.MouseEvent{PointEvent: fyne.PointEvent{Position: fyne.NewPos(3, 7)}})
+		time.Sleep(20 * time.Millisecond)
+	}
+	p02WaitProbe(t, probe, "tooltip did not appear via natural MouseMoved gating")
+	if !btn.mPopUp.Visible() {
+		t.Error("tooltip popup should be visible after the dwell time")
+	}
+
+	btn.MouseOut()
+	if btn.mPopUp.Visible() {
+		t.Error("tooltip popup should hide on MouseOut")
 	}
 	btn.Dispose()
+	p02WaitSchedulerIdle(t)
+}
+
+func TestP02SchedulerReapsDisposedAndWorkerExits(t *testing.T) {
+	p02ShortDelay(t, 15*time.Millisecond)
+	btn := p02Button(t, p02Canvas(t), "Armed", true)
+	probe := p02Probe(t, btn)
+
+	tooltipClock.arm(btn, fyne.NewPos(5, 5))
+	p02WaitProbe(t, probe, "scheduler did not fire armed tooltip")
+
+	// Race many arms against a concurrent Dispose: must neither panic,
+	// show after disposal, nor leave entries behind.
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		btn.Dispose()
+	}()
+	for i := 0; i < 60; i++ {
+		tooltipClock.arm(btn, fyne.NewPos(float32(i), 4))
+		time.Sleep(time.Millisecond)
+	}
+	p02WaitSchedulerIdle(t)
+
+	tooltipClock.mu.Lock()
+	n := len(tooltipClock.entries)
+	running := tooltipClock.running
+	tooltipClock.mu.Unlock()
+	if n != 0 || running {
+		t.Errorf("scheduler did not quiesce: entries=%d running=%v", n, running)
+	}
 }
 
 func TestP02RibbonRebuildNoGrowth(t *testing.T) {
@@ -147,11 +211,30 @@ func TestP02RibbonRebuildNoGrowth(t *testing.T) {
 			lf("Open"),
 			NewActionItem("Tools", "Tools group", false, true,
 				[]fyne.Resource{theme.SettingsIcon()}, false, false, false, 0, nil,
-				[]*ActionItem{lf("Save"), lf("Print"), lf("Copy")}),
+				[]*ActionItem{
+					lf("Save"), lf("Print"), lf("Copy"),
+					NewActionItem("Export", "Export group", false, true,
+						[]fyne.Resource{theme.DocumentSaveIcon()}, false, false, false, 0, nil,
+						[]*ActionItem{lf("PDF"), lf("XML")}),
+				}),
 		})
 
-	_ = NewRibbonFromActionItem(root, 60., 20., 2, 2, nil, win)
+	rib := NewRibbonFromActionItem(root, 60., 20., 2, 2, nil, win)
 	root.SetState(1) // warm up first full build
+
+	gen1mw, ok := rib.container.Objects[0].(*MiniWidget)
+	if !ok {
+		t.Fatalf("expected first ribbon object to be a *MiniWidget, got %T", rib.container.Objects[0])
+	}
+	gen1content, ok := gen1mw.externalContent.(*FlexButton)
+	if !ok {
+		t.Fatalf("expected first MiniWidget content to be a *FlexButton, got %T", gen1mw.externalContent)
+	}
+	gen1menus := rib.menus
+	if len(gen1menus) == 0 {
+		t.Fatal("harness error: test tree built no submenu menus; menu disposal is not covered")
+	}
+
 	runtime.GC()
 	time.Sleep(100 * time.Millisecond)
 	before := runtime.NumGoroutine()
@@ -164,5 +247,17 @@ func TestP02RibbonRebuildNoGrowth(t *testing.T) {
 
 	if delta > 3 {
 		t.Errorf("5 ribbon rebuilds leaked %d goroutines (want <=3); FlexButton/MiniWidget subtrees are not disposed on rebuild", delta)
+	}
+
+	if !gen1mw.disposed.Load() {
+		t.Error("first-generation MiniWidget is still alive after rebuilds; the outgoing subtree is not disposed")
+	}
+	if !gen1content.disposed.Load() {
+		t.Error("first-generation content FlexButton is still registered as a listener after rebuilds; SetContent-installed trees are not disposed")
+	}
+	for i, m := range gen1menus {
+		if m.IsListening() {
+			t.Errorf("first-generation submenu menu %d is still registered after rebuilds; ActionableMenu trees are not disposed", i)
+		}
 	}
 }

@@ -9,7 +9,7 @@ package wesktop
 import (
 	"fmt"
 	"image/color"
-	"time"
+	"sync/atomic"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -18,6 +18,7 @@ import (
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/acs48/logutil"
 	"github.com/acs48/wesktop/dataconnector"
 )
 
@@ -64,12 +65,11 @@ type FlexButton struct {
 	tapAnim *fyne.Animation
 	tapBG   *canvas.Rectangle
 
-	mCanvas     fyne.Canvas
-	mPopUp      *widget.PopUp
-	mPupLbl     *SizableLabel
-	mPopUpTimer *time.Ticker
-	mRelPos     fyne.Position
-	done        chan struct{} // channel to signal goroutine shutdown
+	mCanvas      fyne.Canvas
+	mPopUp       *widget.PopUp
+	mPupLbl      *SizableLabel
+	disposed     atomic.Bool                   // set by Dispose; see Dispose
+	tooltipProbe atomic.Pointer[chan struct{}] // test-only sync hook, see showTooltip
 
 	ToolTipper binding.String
 }
@@ -117,7 +117,6 @@ func NewFlexButton(text string, images []fyne.Resource, isTextAndIconLaidHorizon
 		refresher: refresher,
 
 		ToolTipper: toolTipper,
-		done:       make(chan struct{}),
 	}
 	t.ExtendBaseWidget(t)
 
@@ -222,6 +221,7 @@ func NewFlexButton(text string, images []fyne.Resource, isTextAndIconLaidHorizon
 
 		mItm = container.New(&StackFixedRatioUnpadded{}, innerContainer)
 	} else {
+		logutil.Error("flexbutton", "cannot be built with both text and resources empty")
 		panic(fmt.Errorf("FlexButton cannot have both text and resource empty"))
 
 	}
@@ -255,9 +255,6 @@ func NewFlexButton(text string, images []fyne.Resource, isTextAndIconLaidHorizon
 			t.mPupLbl = NewSizableLabel(text, 20., false, false, theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{Bold: true}, mCanvas)
 			t.mPopUp = widget.NewPopUp(t.mPupLbl, mCanvas)
 			t.mPopUp.Hide()
-			t.mPopUpTimer = time.NewTicker(2 * time.Second)
-			t.mPopUpTimer.Stop()
-			go t.tooltipLoop()
 		}
 	}
 
@@ -266,36 +263,48 @@ func NewFlexButton(text string, images []fyne.Resource, isTextAndIconLaidHorizon
 	return t
 }
 
-// tooltipLoop runs the tooltip display logic in a goroutine.
-// It listens for the timer and the done channel to properly shut down.
-func (t *FlexButton) tooltipLoop() {
-	for {
+// showTooltip displays the popup tooltip just above p. It is dispatched by
+// the shared tooltipClock through fyne.Do, so it only ever runs on the UI
+// goroutine; never call it from another goroutine. If tooltipProbe is set
+// (tests only) a token is sent non-blockingly after the popup is shown.
+func (t *FlexButton) showTooltip(p fyne.Position) {
+	if t.disposed.Load() || t.mPopUp == nil {
+		return
+	}
+	nPos := fyne.NewPos(p.X, p.Y)
+	nPos.Y -= t.mPopUp.MinSize().Height
+	t.mPopUp.ShowAtRelativePosition(nPos, t)
+	if probe := t.tooltipProbe.Load(); probe != nil {
 		select {
-		case <-t.mPopUpTimer.C:
-			nPos := fyne.NewPos(t.mRelPos.X, t.mRelPos.Y)
-			nPos.Y -= t.mPopUp.MinSize().Height
-			fyne.Do(
-				func() {
-					t.mPopUp.ShowAtRelativePosition(nPos, t)
-				},
-			)
-
-			t.mPopUpTimer.Stop()
-		case <-t.done:
-			t.mPopUpTimer.Stop()
-			if t.mPopUp != nil {
-				fyne.Do(t.mPopUp.Hide)
-			}
-			return
+		case *probe <- struct{}{}:
+		default:
 		}
 	}
 }
 
-// Dispose releases resources held by the FlexButton, including stopping the tooltip goroutine.
+// Dispose releases the resources held by the FlexButton: it cancels any armed
+// tooltip, hides the tooltip popup, and stops listening to the refresher.
+// It is safe to call multiple times, safe to call from any goroutine, and
+// safe to call on a button that never built tooltip infrastructure.
+//
+// Fyne v2.7 has no automatic-dispose hook, so a FlexButton removed from the
+// UI for good stays registered as a listener on its refresher (e.g. a shared
+// ActionItem) until Dispose is called. Owners such as Ribbon and MiniWidget
+// dispose the subtrees they build; application code that detaches widgets
+// manually should call Dispose on them.
 func (t *FlexButton) Dispose() {
-	close(t.done)
-	t.mPopUpTimer.Stop()
-	t.StopListening()
+	if t == nil {
+		return
+	}
+	if t.disposed.CompareAndSwap(false, true) {
+		logutil.Debug("flexbutton", "disposed (tooltip popup: %v, refresher: %v)", t.mPopUp != nil, t.refresher != nil)
+		tooltipClock.disarm(t)
+		if t.mPopUp != nil {
+			popup := t.mPopUp
+			fyne.Do(popup.Hide)
+		}
+		t.StopListening()
+	}
 }
 
 func NewFlexButtonFromActionItem(item *ActionItem, isTextAndIconLaidHorizontal bool, isImagePadded bool, hasMoreIcon bool, isMoreIconBelow bool, fullHeight float32, textHeight float32, mCanvas fyne.Canvas, toolTipper binding.String) *FlexButton {
@@ -314,7 +323,6 @@ func NewFlexButtonFromActionItem(item *ActionItem, isTextAndIconLaidHorizontal b
 		refresher: item,
 
 		ToolTipper: toolTipper,
-		done:       make(chan struct{}),
 	}
 
 	t.ExtendBaseWidget(t)
@@ -412,6 +420,7 @@ func NewFlexButtonFromActionItem(item *ActionItem, isTextAndIconLaidHorizontal b
 
 		mItm = container.New(&StackFixedRatioUnpadded{}, innerContainer)
 	} else {
+		logutil.Error("flexbutton", "cannot be built with both text and resources empty")
 		panic(fmt.Errorf("FlexButton cannot have both text and resource empty"))
 
 	}
@@ -448,9 +457,6 @@ func NewFlexButtonFromActionItem(item *ActionItem, isTextAndIconLaidHorizontal b
 		t.mPupLbl = NewSizableLabel(description, 20., false, false, theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{Bold: true}, mCanvas)
 		t.mPopUp = widget.NewPopUp(t.mPupLbl, mCanvas)
 		t.mPopUp.Hide()
-		t.mPopUpTimer = time.NewTicker(2 * time.Second)
-		t.mPopUpTimer.Stop()
-		go t.tooltipLoop()
 	}
 
 	item.AddListener(t)
@@ -508,12 +514,13 @@ func (t *FlexButton) Refresh() {
 }
 
 func (t *FlexButton) Tapped(*fyne.PointEvent) {
+	if t.disposed.Load() {
+		return
+	}
 	if !t.Disabled() {
 		if t.OnTapped != nil {
 			t.OnTapped(t.mState)
-			if t.mPopUpTimer != nil {
-				t.mPopUpTimer.Stop()
-			}
+			tooltipClock.disarm(t)
 		}
 		t.tapAnim.Stop()
 
@@ -524,6 +531,9 @@ func (t *FlexButton) Tapped(*fyne.PointEvent) {
 }
 
 func (t *FlexButton) MouseIn(*desktop.MouseEvent) {
+	if t.disposed.Load() {
+		return
+	}
 	if t.Disabled() {
 		t.mBackground.FillColor = theme.Color(theme.ColorNameDisabled)
 	} else {
@@ -541,15 +551,18 @@ func (t *FlexButton) MouseIn(*desktop.MouseEvent) {
 }
 
 func (t *FlexButton) MouseMoved(me *desktop.MouseEvent) {
-	if t.mPopUp != nil {
-		t.mRelPos = me.Position
-		if !t.mTextLabel.Visible() && !t.mPopUp.Visible() {
-			t.mPopUpTimer.Reset(2 * time.Second)
-		}
+	if t.disposed.Load() || t.mPopUp == nil {
+		return
+	}
+	if !t.mTextLabel.Visible() && !t.mPopUp.Visible() {
+		tooltipClock.arm(t, me.Position)
 	}
 }
 
 func (t *FlexButton) MouseOut() {
+	if t.disposed.Load() {
+		return
+	}
 	if t.Disabled() {
 		t.mBackground.FillColor = theme.Color(theme.ColorNameDisabled)
 	} else {
@@ -558,7 +571,7 @@ func (t *FlexButton) MouseOut() {
 	t.mBackground.Refresh()
 
 	if t.mPopUp != nil {
-		t.mPopUpTimer.Stop()
+		tooltipClock.disarm(t)
 		t.mPopUp.Hide()
 	}
 

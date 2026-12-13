@@ -7,11 +7,14 @@
 package wesktop
 
 import (
+	"sync/atomic"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/data/binding"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/acs48/logutil"
 	"github.com/acs48/wesktop/dataconnector"
 )
 
@@ -73,12 +76,15 @@ type Ribbon struct {
 	widget.BaseWidget
 
 	dataconnector.DataListenerBase
-	item *ActionItem
+	item     *ActionItem
+	disposed atomic.Bool // set by Dispose; a disposed ribbon never rebuilds
 
 	maxSize, headerSize float32
 	lines, cols         int
 
 	container *fyne.Container
+
+	menus []*ActionableMenu // submenu trees built by buildContent, disposed on content teardown
 
 	tabItem container.TabItem
 
@@ -126,8 +132,13 @@ func (rib *Ribbon) CreateRenderer() fyne.WidgetRenderer {
 }
 
 // buildContent reconstructs the ribbon content from the current ActionItem2 state.
+// The previously built subtree is disposed first: Fyne v2.7 never disposes
+// widgets on removal, and every rebuild would otherwise leave the old
+// MiniWidget/FlexButton trees and their ActionableMenu submenus registered
+// as listeners on the shared ActionItem forever.
 func (rib *Ribbon) buildContent() {
-	rib.container.RemoveAll()
+	logutil.Debug("ribbon", "rebuilding content from %d sub-action(s)", len(rib.item.subActions))
+	rib.disposeContent()
 	if rib.item.subActions != nil {
 		for _, subitm := range rib.item.subActions {
 			rib.container.Add(rib.buildMiniWidget(subitm))
@@ -137,12 +148,43 @@ func (rib *Ribbon) buildContent() {
 	}
 }
 
+// disposeContent disposes the live ribbon content subtree, disposes the
+// submenu menu trees built with it (their menu items register as listeners on
+// the shared ActionItems but the menus themselves live only in OnTapped
+// closures, outside the container), and empties the content container.
+func (rib *Ribbon) disposeContent() {
+	nObj, nMenu := len(rib.container.Objects), len(rib.menus)
+	if nObj > 0 || nMenu > 0 {
+		logutil.Debug("ribbon", "tearing down content: %d widget(s), %d submenu menu(s) disposed", nObj, nMenu)
+	}
+	for _, o := range rib.container.Objects {
+		disposeTree(o)
+	}
+	rib.container.RemoveAll()
+	for _, m := range rib.menus {
+		m.Dispose()
+	}
+	rib.menus = nil
+}
+
+// newSubmenuActionableMenu builds the submenu menu for item's sub-actions and
+// registers it so disposeContent disposes it on the next rebuild or Dispose.
+func (rib *Ribbon) newSubmenuActionableMenu(item *ActionItem) *ActionableMenu {
+	am := NewActionableMenu2(item.subActions...)
+	rib.menus = append(rib.menus, am)
+	return am
+}
+
 // NewDataReader implements the DataListener interface.
 // Called when the publisher (ActionItem2) has new data available.
 // Returns false if the listener should be removed (not listening anymore).
 func (rib *Ribbon) NewDataReader() bool {
 	if rib.item == nil {
 		rib.StopListening()
+		return false
+	}
+	if rib.disposed.Load() {
+		logutil.Debug("ribbon", "notification received after Dispose — rebuild skipped")
 		return false
 	}
 
@@ -177,7 +219,7 @@ func (rib *Ribbon) buildL1Actions(item *ActionItem) fyne.CanvasObject {
 		// Button with submenu
 		nb := NewFlexButtonFromActionItem(item, false, false, true, true, rib.maxSize, rib.headerSize, rib.window.Canvas(), rib.toolTipper)
 
-		sMenu := NewActionableMenu2(item.subActions...).Menu
+		sMenu := rib.newSubmenuActionableMenu(item).Menu
 
 		nb.OnTapped = func(int) {
 			sPopup := widget.NewPopUpMenu(sMenu, rib.window.Canvas())
@@ -210,7 +252,7 @@ func (rib *Ribbon) buildButtonLine(item *ActionItem, height float32) fyne.Canvas
 		// Button with submenu
 		nb := NewFlexButtonFromActionItem(item, true, false, true, false, height, rib.headerSize, rib.window.Canvas(), rib.toolTipper)
 
-		sMenu := NewActionableMenu2(item.subActions...).Menu
+		sMenu := rib.newSubmenuActionableMenu(item).Menu
 
 		nb.OnTapped = func(int) {
 			sPopup := widget.NewPopUpMenu(sMenu, rib.window.Canvas())
@@ -236,7 +278,7 @@ func (rib *Ribbon) buildButtonOrMenu(item *ActionItem, height float32) fyne.Canv
 	default:
 		nb := NewFlexButtonFromActionItem(item, true, false, true, false, height, rib.headerSize, rib.window.Canvas(), rib.toolTipper)
 
-		sMenu := NewActionableMenu2(item.subActions...).Menu
+		sMenu := rib.newSubmenuActionableMenu(item).Menu
 
 		nb.OnTapped = func(int) {
 			sPopup := widget.NewPopUpMenu(sMenu, rib.window.Canvas())
@@ -247,9 +289,21 @@ func (rib *Ribbon) buildButtonOrMenu(item *ActionItem, height float32) fyne.Canv
 }
 
 // Dispose releases resources and stops listening for updates.
-// Call this when the ribbon is no longer needed to prevent memory leaks.
+// It disposes the live content subtree and its submenu menus; call it when
+// the ribbon is no longer needed to prevent listener and tooltip-countdown
+// leaks. It is safe to call multiple times, and a disposed Ribbon never
+// rebuilds again even if the shared item publishes further updates. Like all
+// Fyne UI mutations it must run on the UI goroutine, with no ActionItem
+// notification (and thus no Ribbon rebuild) able to run concurrently: there
+// is no lock between the disposed check in NewDataReader and the teardown
+// here.
 func (rib *Ribbon) Dispose() {
+	if !rib.disposed.CompareAndSwap(false, true) {
+		return
+	}
+	logutil.Debug("ribbon", "ribbon disposed: listener stopped, subtree released")
 	rib.StopListening()
+	rib.disposeContent()
 	// Note: We don't dispose the item itself as it might be shared
 	// Just remove ourselves as a listener
 }
