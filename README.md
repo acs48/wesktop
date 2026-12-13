@@ -8,7 +8,9 @@ A Fyne-based collection of layouts, widgets, and utilities for building desktop
 user interfaces — natively or as a browser (WASM/JS) app, from the same code.
 
 The name is a blend of **web** + **desktop**: write your UI once and target both
-a native executable and the browser with almost no code changes.
+a native executable and the browser with almost no code changes. It started as
+a personal project — several applications are built on it — and is published
+here for anyone to use.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/acs48/wesktop.svg)](https://pkg.go.dev/github.com/acs48/wesktop)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -20,6 +22,7 @@ a native executable and the browser with almost no code changes.
 ## Table of Contents
 
 - [Overview](#overview)
+- [Why wesktop?](#why-wesktop)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
 - [Components](#components)
@@ -33,6 +36,8 @@ a native executable and the browser with almost no code changes.
 - [Android (Experimental)](#android-experimental)
 - [Usage Examples](#usage-examples)
 - [API Reference](#api-reference)
+- [Built on Fyne](#built-on-fyne)
+- [A personal project, as-is](#a-personal-project-as-is)
 - [License](#license)
 
 ---
@@ -54,6 +59,28 @@ The toolkit is pure Go and runs on Windows, Linux, and the browser via
 [Android (Experimental)](#android-experimental)). Platform-specific behavior
 (clipboard, file pickers, save dialogs) is isolated behind build tags so the
 same UI code targets both a desktop binary and a WASM bundle.
+
+---
+
+## Why wesktop?
+
+There is no shortage of cross-platform UI engines, so here is the honest
+answer: wesktop exists for one author's pipeline, and it is deliberately
+narrow.
+
+- **100% Go**, end to end — application logic, UI and tooling stay in one
+  language.
+- **A small, usable subset of components** — ribbons, panels, data-driven
+  widgets, dashboards — instead of a component universe.
+- **Ease of use** — widgets that behave the way the applications built on
+  top of them need them to behave.
+
+Everything else that was tried was too complex to drive without spending
+weeks fighting the engine's own opinions. [Fyne](https://fyne.io/) provided
+the freedom and the simplicity to build exactly what was needed, quickly;
+wesktop is the layer that grew on top of it. It is not an attempt at the
+next UI framework — if it fits your work, use it; if it does not, forget it
+without regrets.
 
 ---
 
@@ -534,6 +561,47 @@ Each example can be run independently:
 
 For the complete API documentation, see
 [pkg.go.dev](https://pkg.go.dev/github.com/acs48/wesktop).
+
+---
+
+## Built on Fyne
+
+wesktop does not exist without [Fyne](https://fyne.io). It is a companion
+layer that builds on Fyne through its public API — not a fork, not a
+competitor, and not a replacement for it.
+
+- Fyne — the toolkit, its name and its branding — belongs to the Fyne
+  developers and contributors (MIT-licensed). wesktop is an independent,
+  unofficial project: it is not affiliated with, endorsed by, or sponsored
+  by the Fyne project.
+- Everything that works well here stands on Fyne's foundation; anything
+  that works poorly is wesktop's own fault.
+- All wesktop code is original work by its author, written against Fyne's
+  public API. The only third-party derivations are the small Go standard
+  library helpers listed under [License → Third-Party
+  Notices](#third-party-notices).
+- Fyne's MIT license expressly permits building, publishing and even
+  commercializing software like this, provided attribution is preserved —
+  which this page, [LICENSE](LICENSE) and [NOTICE](NOTICE) do.
+- If a current Fyne release already offers a built-in way to do something
+  wesktop provides, prefer upstream. Fyne moves quickly, and nothing here
+  claims to be a better mousetrap than the toolkit it stands on.
+
+---
+
+## A personal project, as-is
+
+wesktop is a personal project — several applications were and are built
+with it — published openly **without warranty and without any support
+obligation**. There is no roadmap, no release cadence and no promise of
+activity: updates arrive when the author needs them, and issues or pull
+requests are read, nothing more.
+
+Publishing it is about keeping it alive, not about a support contract: it
+is MIT-licensed, so if the repository ever goes quiet it remains yours to
+keep, fork and maintain. Being the only user of it would be fine; it
+disappearing would not. The MIT "AS IS" clause is not boilerplate here —
+it is the entire deal.
 
 ---
 
