@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo.png" alt="wesktop logo" width="160"/>
+</p>
+
 # wesktop
 
 A Fyne-based collection of layouts, widgets, and utilities for building desktop
@@ -8,6 +12,10 @@ a native executable and the browser with almost no code changes.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/acs48/wesktop.svg)](https://pkg.go.dev/github.com/acs48/wesktop)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+<p align="center">
+  <img src="wesktop-art-1k.png" alt="wesktop artwork — web and desktop, one toolkit" width="440"/>
+</p>
 
 ## Table of Contents
 
@@ -22,6 +30,7 @@ a native executable and the browser with almost no code changes.
   - [Dashboards](#dashboards)
   - [Markdown Renderer](#markdown-renderer)
 - [Building for the Web (WASM)](#building-for-the-web-wasm)
+- [Android (Experimental)](#android-experimental)
 - [Usage Examples](#usage-examples)
 - [API Reference](#api-reference)
 - [License](#license)
@@ -41,9 +50,10 @@ a native executable and the browser with almost no code changes.
    enabling precise control over object sizing and positioning.
 
 The toolkit is pure Go and runs on Windows, Linux, and the browser via
-`GOOS=js GOARCH=wasm`. Platform-specific behavior (clipboard, file pickers,
-save dialogs) is isolated behind build tags so the same UI code targets both a
-desktop binary and a WASM bundle.
+`GOOS=js GOARCH=wasm`, with **experimental Android** support (see
+[Android (Experimental)](#android-experimental)). Platform-specific behavior
+(clipboard, file pickers, save dialogs) is isolated behind build tags so the
+same UI code targets both a desktop binary and a WASM bundle.
 
 ---
 
@@ -462,6 +472,48 @@ for a native desktop target with a plain `go build`.
 
 ---
 
+## Android (Experimental)
+
+Fyne cross-compiles wesktop applications to Android APKs. Android support is
+**experimental**: the toolkit renders, animates and responds to touch on
+Android, but its layouts are desktop-class, so tablets — preferably in
+landscape — are the natural fit.
+
+Requirements:
+
+- The [Fyne command line tool](https://docs.fyne.io/started/install):
+  `go install fyne.io/tools/cmd/fyne@latest`
+- An Android SDK (platform-tools, build-tools) and an **NDK** (r23 or later),
+  e.g. `sdkmanager "ndk;28.2.13676358"`
+- A JDK (17 or later)
+
+From an example folder that has a `FyneApp.toml` — currently
+[`example_flexbutton`](example_flexbutton/) and
+[`example_ribbon`](example_ribbon/) — with the SDK at its default location
+(PowerShell):
+
+```powershell
+$env:ANDROID_HOME="$env:LOCALAPPDATA\Android\Sdk"
+$env:ANDROID_SDK_ROOT=$env:ANDROID_HOME
+$env:ANDROID_NDK_HOME="$env:LOCALAPPDATA\Android\Sdk\ndk\28.2.13676358"
+fyne package -target android --icon Icon.png
+```
+
+Use `fyne package`; the current `fyne build -target android` still produces a
+host executable. Install and launch the resulting debug APK:
+
+```powershell
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r FlexButton_Demo.apk
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" shell monkey -p io.github.acs48.wesktop.exampleflexbutton -c android.intent.category.LAUNCHER 1
+```
+
+Known caveats: debug APKs are large (~120 MB), the first cross-build compiles
+all CGO dependencies and is slow, and some visual glitches remain. Generated
+`*.apk` files are ignored by git, and each example README carries the same
+step-by-step instructions.
+
+---
+
 ## Usage Examples
 
 Each example can be run independently:
@@ -470,6 +522,7 @@ Each example can be run independently:
 |---------|---------|
 | Layouts | `go run ./example_layouts` |
 | Widgets | `go run ./example_widgets` |
+| FlexButton | `go run ./example_flexbutton` |
 | Ribbon | `go run ./example_ribbon` |
 | Form Generator | `go run ./example_formgen` |
 | DateTimePicker | `go run ./example_datetimepicker` |

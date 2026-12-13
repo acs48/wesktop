@@ -38,7 +38,8 @@ improvements.md
 
 # WASM / build output
 *.wasm
-example_dashboards/wasm/
+*.apk
+example_*/wasm/
 
 # Scratch / backup files
 *__
