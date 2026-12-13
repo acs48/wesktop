@@ -554,7 +554,7 @@ func (r *rangeRadarRenderer) render(size fyne.Size) {
 
 	// Highlight the hovered point (the value label itself is rendered via Fyne text
 	// in positionTextObjects for Unicode support)
-	if r.widget.mIsHovered && r.widget.mHoveredPoint >= 0 && r.widget.mHoveredPoint < len(r.widget.mDataPoints) && r.widget.mHoveredPoint < len(animValues) {
+	if r.widget.mIsHovered && r.widget.mHoveredPoint >= 0 && r.widget.mHoveredPoint < len(r.widget.mDataPoints) && r.widget.mHoveredPoint < len(animValues) && r.widget.mHoveredPoint < len(r.widget.mAxes) {
 		ptX := r.widget.mHoveredPointX
 		ptY := r.widget.mHoveredPointY
 		inRangeVal := r.isInRange(animValues[r.widget.mHoveredPoint], r.widget.mAxes[r.widget.mHoveredPoint])
@@ -934,7 +934,9 @@ func (r *RangeRadar) handleMouseMove(pos fyne.Position) {
 	hitRadius := 10.0 // pixels
 
 	for pi, pt := range r.mDataPoints {
-		if pi >= len(r.mAxes) {
+		if pi >= len(r.mAxes) || pi >= len(r.mStatus.Values) {
+			// Stale render points (axes/status changed after the last paint)
+			// have no backing axis or value: not hittable.
 			continue
 		}
 		dx := float64(pos.X) - pt.X

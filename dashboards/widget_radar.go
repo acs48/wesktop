@@ -219,8 +219,13 @@ func (r *RadarChart) RemoveSeries(index int) {
 }
 
 // SetValue sets a value for a specific series and axis.
+// Out-of-range series/axis indices, and axes beyond the end of the series'
+// Values slice, are ignored (a series may legally hold fewer values than
+// there are axes).
 func (r *RadarChart) SetValue(seriesIndex, axisIndex int, value float64) {
-	if seriesIndex >= 0 && seriesIndex < len(r.mSeries) && axisIndex >= 0 && axisIndex < len(r.mAxes) {
+	if seriesIndex >= 0 && seriesIndex < len(r.mSeries) &&
+		axisIndex >= 0 && axisIndex < len(r.mAxes) &&
+		axisIndex < len(r.mSeries[seriesIndex].Values) {
 		r.mSeries[seriesIndex].Values[axisIndex] = value
 		r.animateToValues()
 	}

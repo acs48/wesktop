@@ -220,8 +220,12 @@ func (b *BulletGraph) SetTickCount(n int) {
 }
 
 // SetDecimalPlaces sets the number of decimal places for the value label.
-// Use -1 for automatic (no trailing zeros), 0 for integers, or a positive number.
+// Use -1 for automatic (no trailing zeros), 0 for integers, or a positive
+// number. Values below -1 are clamped to -1.
 func (b *BulletGraph) SetDecimalPlaces(n int) {
+	if n < -1 {
+		n = -1
+	}
 	b.mDecimalPlaces = n
 	b.Refresh()
 }

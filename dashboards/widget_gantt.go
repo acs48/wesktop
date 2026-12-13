@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -896,10 +897,19 @@ func FormatDuration(d time.Duration) string {
 	return fmt.Sprintf("%dh", hours)
 }
 
-// TruncateString truncates s to maxLen characters, appending "…" if truncated.
+// TruncateString truncates s to maxLen bytes, appending "…" if truncated.
+// A negative maxLen is treated as 0. The cut point is backed off to the
+// nearest UTF-8 rune boundary, so the result never contains a split rune.
 func TruncateString(s string, maxLen int) string {
+	if maxLen < 0 {
+		maxLen = 0
+	}
 	if len(s) <= maxLen {
 		return s
 	}
-	return strings.TrimRight(s[:maxLen], " ") + "…"
+	end := maxLen
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return strings.TrimRight(s[:end], " ") + "…"
 }
