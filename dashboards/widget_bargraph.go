@@ -345,6 +345,33 @@ func (g *BarGraph) barColor(index int) color.Color {
 	return g.mDefaultColor
 }
 
+// chartArea returns the plot rectangle for the current orientation and widget
+// size. It is the single source of truth shared by the renderer and the click
+// hit-test so advertised clicks always align with what is drawn.
+func (g *BarGraph) chartArea() (cx, cy, cw, ch float32) {
+	pad := theme.Size(theme.SizeNamePadding) * 2
+	labelSpace := float32(40)
+	valueSpace := float32(24) // Reserve space for value labels beside the longest bars
+	ts := g.mTitleLabel.MinSize()
+	titleH := ts.Height + pad
+	size := g.Size()
+
+	if g.mOrientation == BarOrientationVertical {
+		cx = pad + labelSpace
+		cy = titleH + valueSpace // Chart starts below reserved value-space
+		cw = size.Width - cx - pad
+		ch = size.Height - cy - pad - labelSpace
+	} else {
+		// Horizontal: labels overlap bars, so no label space reserved on left;
+		// value labels reserve valueSpace on the right instead.
+		cx = pad
+		cy = titleH
+		cw = size.Width - cx - pad - valueSpace
+		ch = size.Height - cy - pad - labelSpace
+	}
+	return cx, cy, cw, ch
+}
+
 // MinSize returns the minimum size of the bar graph.
 // The size is calculated dynamically based on the number of entries to ensure
 // each bar has enough space to keep labels and values readable.
@@ -427,26 +454,7 @@ func (r *barGraphRenderer) renderChart(size fyne.Size) {
 		return
 	}
 
-	pad := theme.Size(theme.SizeNamePadding) * 2
-	labelSpace := float32(40)
-	valueSpace := float32(24) // Reserve space for value labels above tallest bars
-	ts := g.mTitleLabel.MinSize()
-	titleH := ts.Height + pad
-
-	var cx, cy, cw, ch float32
-	if g.mOrientation == BarOrientationVertical {
-		cx = pad + labelSpace
-		cy = titleH + valueSpace // Chart starts below reserved value-space
-		cw = size.Width - cx - pad
-		ch = size.Height - cy - pad - labelSpace
-	} else {
-		// Horizontal: labels overlap bars, so no label space reserved on left
-		cx = pad
-		cy = titleH
-		// Reserve valueSpace on the right for value labels on longest bars
-		cw = size.Width - cx - pad - valueSpace
-		ch = size.Height - cy - pad - labelSpace
-	}
+	cx, cy, cw, ch := g.chartArea()
 
 	// Draw grid
 	if g.mShowGrid {
@@ -688,37 +696,40 @@ func (g *BarGraph) formatValue(v float64) string {
 	return s
 }
 
-// MouseClicked handles click events on bars.
+var _ fyne.Tappable = (*BarGraph)(nil)
+
+// Tapped implements fyne.Tappable: it fires OnBarClick for the bar whose slot
+// contains the click position.
+func (g *BarGraph) Tapped(e *fyne.PointEvent) {
+	g.barClickAt(e.Position)
+}
+
+// Deprecated: Fyne v2 never dispatches MouseClicked — desktop.Mouseable is
+// MouseDown/MouseUp and clicks arrive via fyne.Tappable (see Tapped, which
+// fires OnBarClick). Kept only for source compatibility; delegates to the
+// same handler.
 func (g *BarGraph) MouseClicked(e *desktop.MouseEvent) {
-	index := g.getBarIndexAtPosition(e.Position)
+	g.barClickAt(e.Position)
+}
+
+func (g *BarGraph) barClickAt(pos fyne.Position) {
+	index := g.getBarIndexAtPosition(pos)
 	if index >= 0 && index < len(g.mEntries) && g.OnBarClick != nil {
 		g.OnBarClick(index, g.mEntries[index])
 	}
 }
 
-// getBarIndexAtPosition determines which bar is at the given position.
+// getBarIndexAtPosition determines which bar is at the given position, using
+// the same chart area the renderer draws into.
 func (g *BarGraph) getBarIndexAtPosition(pos fyne.Position) int {
 	if len(g.mEntries) == 0 {
 		return -1
 	}
 
 	count := len(g.mEntries)
-	pad := theme.Size(theme.SizeNamePadding) * 2
-	labelSpace := float32(40)
-	ts := g.mTitleLabel.MinSize()
-	valueSpace := float32(20)
-
-	var cx, cw, cy, ch float32
-	if g.mOrientation == BarOrientationVertical {
-		cx = pad + labelSpace
-		cy = ts.Height + pad + valueSpace
-		cw = g.Size().Width - cx - pad
-		ch = g.Size().Height - cy - pad - float32(40)
-	} else {
-		cx = pad + labelSpace
-		cy = ts.Height + pad
-		cw = g.Size().Width - cx - pad
-		ch = g.Size().Height - cy - pad - float32(40) - valueSpace
+	cx, cy, cw, ch := g.chartArea()
+	if cw <= 0 || ch <= 0 {
+		return -1
 	}
 
 	if pos.X < cx || pos.X > cx+cw || pos.Y < cy || pos.Y > cy+ch {

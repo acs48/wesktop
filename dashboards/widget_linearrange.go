@@ -702,7 +702,12 @@ func (l *LinearRange) animateToValues() {
 	anim.Start()
 }
 
-// --- Hover / Mouse ---
+// --- Hover / Click ---
+
+var (
+	_ desktop.Hoverable = (*LinearRange)(nil)
+	_ fyne.Tappable     = (*LinearRange)(nil)
+)
 
 // MouseIn implements desktop.Hoverable.
 func (l *LinearRange) MouseIn(*desktop.MouseEvent) {
@@ -720,9 +725,22 @@ func (l *LinearRange) MouseMoved(e *desktop.MouseEvent) {
 	l.updateHoveredAxis(e.Position)
 }
 
-// MouseClicked handles click events on data points.
+// Tapped implements fyne.Tappable: it fires OnStatusClick for the column
+// containing the click position.
+func (l *LinearRange) Tapped(e *fyne.PointEvent) {
+	l.statusClickAt(e.Position)
+}
+
+// Deprecated: Fyne v2 never dispatches MouseClicked — desktop.Mouseable is
+// MouseDown/MouseUp and clicks arrive via fyne.Tappable (see Tapped, which
+// fires OnStatusClick). Kept only for source compatibility; delegates to the
+// same handler.
 func (l *LinearRange) MouseClicked(e *desktop.MouseEvent) {
-	axis := l.getAxisAtPosition(e.Position)
+	l.statusClickAt(e.Position)
+}
+
+func (l *LinearRange) statusClickAt(pos fyne.Position) {
+	axis := l.getAxisAtPosition(pos)
 	if axis >= 0 && axis < len(l.mAxes) && l.OnStatusClick != nil {
 		l.OnStatusClick(axis)
 	}
@@ -746,6 +764,9 @@ func (l *LinearRange) getAxisAtPosition(pos fyne.Position) int {
 	}
 	padLeft := float32(16)
 	padRight := float32(16)
+	if pos.X < padLeft || pos.X > size.Width-padRight {
+		return -1
+	}
 	chartWidth := size.Width - padLeft - padRight
 	colWidth := chartWidth / float32(len(l.mAxes))
 	idx := int((pos.X - padLeft) / colWidth)
