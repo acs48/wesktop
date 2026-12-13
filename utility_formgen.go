@@ -18,6 +18,8 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/acs48/logutil"
 )
 
 /*
@@ -210,6 +212,43 @@ type formFieldState struct {
 	processedFields   map[string]bool // tracks processed field names for collision detection (child wins)
 }
 
+// onChangeSignatureOK reports whether t can receive the two arguments
+// (<field value>, error) that every onchange call site passes to the
+// callback resolved from the `onchange` formgen tag.
+func onChangeSignatureOK(t reflect.Type) bool {
+	if t.Kind() != reflect.Func || t.NumIn() != 2 || t.IsVariadic() {
+		return false
+	}
+	errorType := reflect.TypeOf((*error)(nil)).Elem()
+	in1 := t.In(1)
+	return in1.Kind() == reflect.Interface && errorType.Implements(in1)
+}
+
+// callOnChangeCallback invokes an onchange callback only when its signature
+// actually accepts the provided arguments; mismatches are logged and skipped
+// instead of panicking inside entry event handlers.
+func callOnChangeCallback(cb reflect.Value, args []reflect.Value) {
+	if !cb.IsValid() {
+		return
+	}
+	t := cb.Type()
+	if !onChangeSignatureOK(t) || t.NumIn() != len(args) {
+		logutil.Debug("formgen", "onchange signature %s incompatible with %d call argument(s) — call skipped", t, len(args))
+		return
+	}
+	for i, a := range args {
+		if !a.IsValid() {
+			logutil.Debug("formgen", "onchange call argument %d invalid for %s — call skipped", i, t)
+			return
+		}
+		if !a.Type().AssignableTo(t.In(i)) {
+			logutil.Debug("formgen", "onchange call argument %d of type %s not assignable to %s — call skipped", i, a.Type(), t.In(i))
+			return
+		}
+	}
+	cb.Call(args)
+}
+
 // processField processes a single field and creates the appropriate form widget
 func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue reflect.Value, topValue reflect.Value, state *formFieldState) {
 	fieldName := field.Name
@@ -265,6 +304,10 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 	if !onChangeCallbackFunc.IsValid() && topValue.CanAddr() {
 		// Try pointer receiver method
 		onChangeCallbackFunc = topValue.Addr().MethodByName(onChangeCallbackStrg)
+	}
+	if onChangeCallbackStrg != "" && onChangeCallbackFunc.IsValid() && !onChangeSignatureOK(onChangeCallbackFunc.Type()) {
+		logutil.Debug("formgen", "field %s: onchange %q has signature %s, want func(<value>, error) — callback disabled", fieldName, onChangeCallbackStrg, onChangeCallbackFunc.Type())
+		onChangeCallbackFunc = reflect.Value{}
 	}
 
 	dropDown := tagMap["options"]
@@ -324,9 +367,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
 				if v, err := textConverter(s); err == nil {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				} else {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.ValueOf(err)})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.ValueOf(err)})
 				}
 			}
 		}
@@ -392,9 +435,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
 				if v, err := textConverter(s); err == nil {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				} else {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.Zero(reflect.TypeOf((*string)(nil))), reflect.ValueOf(err)})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.Zero(reflect.TypeOf((*string)(nil))), reflect.ValueOf(err)})
 				}
 			}
 		}
@@ -502,28 +545,28 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 				if v, v8, v16, v32, v64, err := textConverter(s); err == nil {
 					switch intBS {
 					case 0:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					case 8:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v8), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v8), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					case 16:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v16), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v16), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					case 32:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v32), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v32), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					case 64:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v64), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v64), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					}
 				} else {
 					switch intBS {
 					case 0:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.ValueOf(err)})
 					case 8:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v8), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v8), reflect.ValueOf(err)})
 					case 16:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v16), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v16), reflect.ValueOf(err)})
 					case 32:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v32), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v32), reflect.ValueOf(err)})
 					case 64:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v64), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v64), reflect.ValueOf(err)})
 					}
 				}
 			}
@@ -640,28 +683,28 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 				if v, v8, v16, v32, v64, err := textConverter(s); err == nil {
 					switch intBS {
 					case 0:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					case 8:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v8), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v8), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					case 16:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v16), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v16), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					case 32:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v32), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v32), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					case 64:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v64), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v64), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					}
 				} else {
 					switch intBS {
 					case 0:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.Zero(reflect.TypeOf((*int)(nil))), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.Zero(reflect.TypeOf((*int)(nil))), reflect.ValueOf(err)})
 					case 8:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.Zero(reflect.TypeOf((*int8)(nil))), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.Zero(reflect.TypeOf((*int8)(nil))), reflect.ValueOf(err)})
 					case 16:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.Zero(reflect.TypeOf((*int16)(nil))), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.Zero(reflect.TypeOf((*int16)(nil))), reflect.ValueOf(err)})
 					case 32:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.Zero(reflect.TypeOf((*int32)(nil))), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.Zero(reflect.TypeOf((*int32)(nil))), reflect.ValueOf(err)})
 					case 64:
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.Zero(reflect.TypeOf((*int64)(nil))), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.Zero(reflect.TypeOf((*int64)(nil))), reflect.ValueOf(err)})
 					}
 				}
 			}
@@ -759,15 +802,15 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			mEntry.OnChanged = func(s string) {
 				if v64, v32, err := textConverter(s); err == nil {
 					if floatBS == 32 {
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v32), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v32), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					} else {
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v64), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v64), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					}
 				} else {
 					if floatBS == 32 {
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v32), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v32), reflect.ValueOf(err)})
 					} else {
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v64), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v64), reflect.ValueOf(err)})
 					}
 				}
 			}
@@ -868,15 +911,15 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			mEntry.OnChanged = func(s string) {
 				if v64, v32, err := textConverter(s); err == nil {
 					if floatBS == 32 {
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v32), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v32), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					} else {
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v64), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v64), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 					}
 				} else {
 					if floatBS == 32 {
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.Zero(reflect.TypeOf((*float32)(nil))), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.Zero(reflect.TypeOf((*float32)(nil))), reflect.ValueOf(err)})
 					} else {
-						onChangeCallbackFunc.Call([]reflect.Value{reflect.Zero(reflect.TypeOf((*float64)(nil))), reflect.ValueOf(err)})
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.Zero(reflect.TypeOf((*float64)(nil))), reflect.ValueOf(err)})
 					}
 				}
 			}
@@ -916,7 +959,7 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			var callbackFunc func([]string)
 			if onChangeCallbackFunc.IsValid() {
 				callbackFunc = func(b []string) {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(b), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(b), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				}
 			}
 
@@ -970,7 +1013,7 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			var callbackFunc func(string)
 			if onChangeCallbackFunc.IsValid() {
 				callbackFunc = func(b string) {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(b), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(b), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				}
 			}
 
@@ -1024,7 +1067,7 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			var callbackFunc func(bool)
 			if onChangeCallbackFunc.IsValid() {
 				callbackFunc = func(b bool) {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(b), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(b), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				}
 			}
 
@@ -1108,9 +1151,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		if onChangeCallbackFunc.IsValid() {
 			callbackFunc = func(s string) {
 				if v, err := textConverter(s); err == nil {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				} else {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.Zero(reflect.TypeOf((*bool)(nil))), reflect.ValueOf(err)})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.Zero(reflect.TypeOf((*bool)(nil))), reflect.ValueOf(err)})
 				}
 			}
 		}
@@ -1232,9 +1275,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
 				if v, err := textConverter(s); err == nil {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				} else {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.ValueOf(err)})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.ValueOf(err)})
 				}
 			}
 		}
@@ -1316,9 +1359,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
 				if v, err := textConverter(s); err == nil {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				} else {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.ValueOf(err)})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.ValueOf(err)})
 				}
 			}
 		}
@@ -1394,9 +1437,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
 				if v, err := textConverter(s); err == nil {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				} else {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(v), reflect.ValueOf(err)})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.ValueOf(err)})
 				}
 			}
 		}
@@ -1430,7 +1473,7 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			var callbackFunc func(string)
 			if onChangeCallbackFunc.IsValid() {
 				callbackFunc = func(b string) {
-					onChangeCallbackFunc.Call([]reflect.Value{reflect.ValueOf(b), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(b), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				}
 			}
 			mEntry := widget.NewSelect(options, callbackFunc)
@@ -1545,7 +1588,15 @@ func (fgu *FormGenUtility) createFormItems() (map[string][]*widget.FormItem, []s
 	}
 
 	for i := range fgu.s {
+		if fgu.s[i] == nil {
+			logutil.Debug("formgen", "entry %d is nil — skipped", i)
+			continue
+		}
 		v := reflect.Indirect(reflect.ValueOf(fgu.s[i]))
+		if !v.IsValid() || v.Kind() != reflect.Struct {
+			logutil.Debug("formgen", "entry %d is %T (not a struct or a nil struct pointer) — skipped", i, fgu.s[i])
+			continue
+		}
 		t := v.Type()
 
 		// Process all fields including embedded structs
