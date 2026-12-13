@@ -330,16 +330,24 @@ func (t *SizableLabel) SetTooltip(tooltip string) {
 	t.mTooltip = tooltip
 }
 
+var _ desktop.Hoverable = (*SizableLabel)(nil)
+
 // MouseIn is called when mouse enters the widget - shows popup if text is truncated
 func (t *SizableLabel) MouseIn(e *desktop.MouseEvent) {
 	if t.mPopUp != nil && t.canCompress {
 		if t.mText.Text != t.fullText && strings.HasSuffix(t.mText.Text, "...") {
-			nPos := fyne.NewPos(e.Position.X, e.Position.Y)
+			// ShowAtPosition takes canvas coordinates; e.Position is relative
+			// to this widget.
+			nPos := fyne.NewPos(e.AbsolutePosition.X, e.AbsolutePosition.Y)
 			nPos.Y -= t.mPopUp.MinSize().Height
 			t.mPopUp.ShowAtPosition(nPos)
 		}
 	}
 }
+
+// MouseMoved implements desktop.Hoverable. The hover popup state is fully
+// decided on MouseIn/MouseOut; nothing to track while moving.
+func (t *SizableLabel) MouseMoved(*desktop.MouseEvent) {}
 
 // MouseOut is called when mouse leaves the widget - hides tooltip popup
 func (t *SizableLabel) MouseOut() {
