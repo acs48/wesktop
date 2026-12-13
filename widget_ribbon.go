@@ -117,11 +117,18 @@ func NewRibbonFromActionItem(item *ActionItem, maxSize, headerSize float32, line
 	}
 
 	rib.ExtendBaseWidget(rib)
-	item.AddListener(rib)
+
+	name := ""
+	if item != nil {
+		item.AddListener(rib)
+		name = item.name
+	} else {
+		logutil.Debug("ribbon", "nil root ActionItem: ribbon starts empty and inert")
+	}
 
 	rib.buildContent()
 
-	rib.tabItem = *container.NewTabItem(item.name, container.NewHScroll(rib.container))
+	rib.tabItem = *container.NewTabItem(name, container.NewHScroll(rib.container))
 
 	return rib
 }
@@ -137,6 +144,9 @@ func (rib *Ribbon) CreateRenderer() fyne.WidgetRenderer {
 // MiniWidget/FlexButton trees and their ActionableMenu submenus registered
 // as listeners on the shared ActionItem forever.
 func (rib *Ribbon) buildContent() {
+	if rib.item == nil {
+		return
+	}
 	logutil.Debug("ribbon", "rebuilding content from %d sub-action(s)", len(rib.item.subActions))
 	rib.disposeContent()
 	if rib.item.subActions != nil {

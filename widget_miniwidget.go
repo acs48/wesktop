@@ -266,12 +266,20 @@ func NewMiniWidgetFromActionItem2(header string, headerOnTop bool, headerSize fl
 		OnMoveUp:   onMoveUp,
 		OnMoveDown: onMoveDown,
 		OnMore:     onMore,
-
-		refresher: item,
+	}
+	if item != nil {
+		// Assigning a nil *ActionItem into the interface field would yield
+		// a non-nil interface holding a nil pointer (typed-nil trap): keep
+		// refresher truly nil so the guards in the button handlers work.
+		t.refresher = item
 	}
 	t.ExtendBaseWidget(t)
 
-	item.AddListener(t)
+	if item != nil {
+		item.AddListener(t)
+	} else {
+		logutil.Debug("miniwidget", "nil ActionItem: MiniWidget starts inert (no refresher)")
+	}
 
 	t.mBackground.StrokeColor = theme.Color(theme.ColorNameInputBorder) //ColorNameFocus
 	t.mBackground.FillColor = theme.Color(theme.ColorNameBackground)
@@ -310,11 +318,15 @@ func NewMiniWidgetFromActionItem2(header string, headerOnTop bool, headerSize fl
 	t.minimizeBtn = NewFlexButton("", []fyne.Resource{theme.ContentRemoveIcon(), theme.ContentAddIcon()}, false, true, false, false, false, headerSize, 0., mCanvas, nil, nil, nil)
 	t.minimizeBtn.OnTapped = func(state int) {
 		if state == 1 {
-			t.refresher.Minimize(false)
+			if t.refresher != nil {
+				t.refresher.Minimize(false)
+			}
 			t.minimizeBtn.mState = 0
 			t.minimizeBtn.Refresh()
 		} else {
-			t.refresher.Minimize(true)
+			if t.refresher != nil {
+				t.refresher.Minimize(true)
+			}
 			t.minimizeBtn.mState = 1
 			t.minimizeBtn.Refresh()
 		}
