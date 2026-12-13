@@ -46,6 +46,20 @@ func (d *GridWithSizedColumns) Layout(objects []fyne.CanvasObject, containerSize
 		scaler += s
 	}
 
+	if scaler <= 0 {
+		// All relative sizes zero (or negative): no ratio to keep — fall
+		// back to an equal split instead of dividing by zero (NaN layout).
+		if len(objects) == 0 {
+			return
+		}
+		equal := w / float32(len(objects))
+		for i, o := range objects {
+			o.Move(fyne.NewPos(float32(i)*equal, 0.))
+			o.Resize(fyne.NewSize(equal, h))
+		}
+		return
+	}
+
 	comScaled := float32(0.)
 	for i, o := range objects {
 		o.Move(fyne.NewPos(comScaled, 0.))

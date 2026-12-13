@@ -48,16 +48,35 @@ func (d *StackFixedRatioUnpadded) MinSize(objects []fyne.CanvasObject) fyne.Size
 	}
 	return fyne.NewSize(w, h)
 }
+
+// ratioFitSize scales baseSize to fit avail at the base's aspect ratio.
+// Objects without a positive MinSize (e.g. canvas primitives, whose MinSize
+// is 0x0) or non-positive available space fill the available area clamped at
+// zero: the ratio is undefined there and dividing by zero would yield a NaN
+// layout.
+func ratioFitSize(baseSize, avail fyne.Size) fyne.Size {
+	if baseSize.Width <= 0 || baseSize.Height <= 0 || avail.Width <= 0 || avail.Height <= 0 {
+		w, h := avail.Width, avail.Height
+		if w < 0 {
+			w = 0
+		}
+		if h < 0 {
+			h = 0
+		}
+		return fyne.NewSize(w, h)
+	}
+	rath := avail.Height / baseSize.Height
+	ratw := avail.Width / baseSize.Width
+	minrat := rath
+	if ratw < rath {
+		minrat = ratw
+	}
+	return fyne.NewSize(baseSize.Width*minrat, baseSize.Height*minrat)
+}
+
 func (d *StackFixedRatioUnpadded) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	for _, o := range objects {
-		baseSize := o.MinSize()
-		rath := containerSize.Height / baseSize.Height
-		ratw := containerSize.Width / baseSize.Width
-		minrat := rath
-		if ratw < rath {
-			minrat = ratw
-		}
-		fullSize := fyne.NewSize(baseSize.Width*minrat, baseSize.Height*minrat)
+		fullSize := ratioFitSize(o.MinSize(), containerSize)
 		o.Resize(fullSize)
 
 		fullPos := fyne.NewPos(0., 0.)
@@ -86,14 +105,7 @@ func (d *StackFixedRatioPadded) Layout(objects []fyne.CanvasObject, containerSiz
 	unpaddedSize := fyne.NewSize(containerSize.Width-theme.Padding()*2., containerSize.Height-theme.Padding()*2.)
 
 	for _, o := range objects {
-		baseSize := o.MinSize()
-		rath := unpaddedSize.Height / baseSize.Height
-		ratw := unpaddedSize.Width / baseSize.Width
-		minrat := rath
-		if ratw < rath {
-			minrat = ratw
-		}
-		fullSize := fyne.NewSize(baseSize.Width*minrat, baseSize.Height*minrat)
+		fullSize := ratioFitSize(o.MinSize(), unpaddedSize)
 		o.Resize(fullSize)
 
 		fullPos := fyne.NewPos(0., 0.)
