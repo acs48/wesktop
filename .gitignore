@@ -69,5 +69,8 @@ __debug_bin*
 # Kilo Code assistant harness
 .kilo/
 
+# Local assistant guidance - never publish
+AGENTS.md
+
 # Local personal backlog - never publish
 actionitem.md
