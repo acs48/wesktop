@@ -9,7 +9,7 @@ user interfaces — natively or as a browser (WASM/JS) app, from the same code.
 
 The name is a blend of **web** + **desktop**: write your UI once and target both
 a native executable and the browser with almost no code changes. It started as
-a personal project — several applications are built on it — and is published
+a personal project — used on few personal projects so far — and is published
 here for anyone to use.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/acs48/wesktop.svg)](https://pkg.go.dev/github.com/acs48/wesktop)
@@ -21,7 +21,6 @@ here for anyone to use.
 
 ## Table of Contents
 
-- [Overview](#overview)
 - [Why wesktop?](#why-wesktop)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
@@ -42,25 +41,6 @@ here for anyone to use.
 
 ---
 
-## Overview
-
-**wesktop** provides building blocks for complex applications built with the
-[Fyne](https://fyne.io/) toolkit. It is designed around three core principles:
-
-1. **Reactivity** - The `DataListener`/`DataPublisher` pattern lets widgets update
-   automatically when underlying data changes.
-2. **Composability** - Components like `ActionItem`, `Ribbon`, `MiniWidget`, and
-   `SideBar` work together in a consistent application shell.
-3. **Flexibility** - Custom layouts fill the gaps left by Fyne's standard layouts,
-   enabling precise control over object sizing and positioning.
-
-The toolkit is pure Go and runs on Windows, Linux, and the browser via
-`GOOS=js GOARCH=wasm`, with **experimental Android** support (see
-[Android (Experimental)](#android-experimental)). Platform-specific behavior
-(clipboard, file pickers, save dialogs) is isolated behind build tags so the
-same UI code targets both a desktop binary and a WASM bundle.
-
----
 
 ## Why wesktop?
 
@@ -75,12 +55,10 @@ narrow.
 - **Ease of use** — widgets that behave the way the applications built on
   top of them need them to behave.
 
-Everything else that was tried was too complex to drive without spending
-weeks fighting the engine's own opinions. [Fyne](https://fyne.io/) provided
-the freedom and the simplicity to build exactly what was needed, quickly;
-wesktop is the layer that grew on top of it. It is not an attempt at the
-next UI framework — if it fits your work, use it; if it does not, forget it
-without regrets.
+[Fyne](https://fyne.io/) provided the freedom and the simplicity to build
+exactly what was needed, quickly; wesktop is the layer that grew on top
+of it. It is not an attempt at the next UI framework — if it fits your
+work, use it; if it does not, forget it without regrets.
 
 ---
 
@@ -206,8 +184,12 @@ label.Refresh()
 
 #### FlexButton
 
-A highly customizable button supporting icons, text, tooltips, and reactive data
-binding via `FlexButtonRefresher`.
+The toolkit's workhorse button — the widget every ribbon and menu is built
+from. It shows one text and **one icon per state**: each resource passed in
+stands for one integer state, and the icon matching the current state is
+the visible one. Layout, tooltips and a tap animation are configurable, and
+an optional `ActionItem` binding (any `FlexButtonRefresher`) drives text,
+description, state, disabled and hidden live.
 
 ```go
 btn := wesktop.NewFlexButton(
@@ -227,14 +209,28 @@ btn := wesktop.NewFlexButton(
 )
 ```
 
-**With ActionItem binding:**
+**Data-driven (ActionItem binding)** — the button follows the item; taps
+report the current state back so the application decides what it means:
 
 ```go
-action := wesktop.NewActionItem("Toggle", "", true, false,
-    []fyne.Resource{theme.RadioButtonIcon(), theme.RadioButtonCheckedIcon()},
+mute := wesktop.NewActionItem("Mute", "Toggle audio", false, false,
+    []fyne.Resource{theme.VolumeUpIcon(), theme.VolumeMuteIcon()}, // icon per state
     false, false, false, 0, nil, nil)
-btn := wesktop.NewFlexButtonFromActionItem(action, false, false, false, false, 60, 20, canvas, nil)
+mute.SetTriggered(func(state int) { mute.SetState((state + 1) % 2) })
+
+btn := wesktop.NewFlexButtonFromActionItem(mute, false, false, false, false, 60, 20, canvas, nil)
+mute.SetState(1) // anywhere in the app: the button's icon swaps automatically
 ```
+
+**Tooltips** — with no `toolTipper` binding, hovering a button whose label
+is hidden pops up its text/description after a 2 s dwell; passing a
+`binding.String` as `toolTipper` instead writes hover descriptions into it
+(status-bar style) and turns the popup off.
+
+**Ownership** — call `btn.Dispose()` when a button is detached for good:
+it stops refresher listeners and cancels pending tooltip countdowns; it is
+idempotent and safe from any goroutine. See [`example_flexbutton`](example_flexbutton/)
+for a gallery of all variants.
 
 #### MiniWidget
 
@@ -257,9 +253,13 @@ mw := wesktop.NewMiniWidget(
 )
 ```
 
+`Dispose()` releases the header buttons and the content currently
+installed (constructor content or the latest `SetContent` one); content
+*replaced* by a later `SetContent` stays the caller's property.
+
 #### Ribbon
 
-A ribbon-style toolbar built from an `ActionItem` hierarchy.
+A ribbon-style toolbar generated from an `ActionItem` hierarchy.
 
 ```go
 ribbon := wesktop.NewRibbonFromActionItem(
@@ -272,6 +272,29 @@ ribbon := wesktop.NewRibbonFromActionItem(
     window,          // fyne.Window
 )
 ```
+
+How the model maps to the UI:
+
+- each **root child** becomes a `MiniWidget` group on the bar;
+- **leaf actions** render as `FlexButton`s inside their group;
+- a child that is a **container** (`isContainer`) or that has more
+  sub-actions than the `lines` threshold renders as a button opening a
+  **popup submenu** — submenus nest arbitrarily deep;
+- the ribbon listens to the **root** item: whenever the root publishes,
+  the whole bar is rebuilt and the outgoing subtree (MiniWidgets,
+  FlexButtons, submenu menus) is disposed, so nothing accumulates across
+  rebuilds;
+- **property setters** (`SetName`, `SetDescription`, `SetState`,
+  `Disable`, `Hide`) update bound widgets in place; **structural**
+  changes (`SetActions`, `AppendActions`) additionally need a root
+  publish — `rootItem.NewDataAvaliable()` — to rebuild the bar;
+- call `ribbon.Dispose()` when the ribbon is detached for good. It
+  releases the subtree and stops listening; a disposed ribbon never
+  rebuilds again, even if the shared item publishes.
+
+[`example_ribbon`](example_ribbon/) is a runnable walkthrough of exactly
+this model: tabs, nested submenus, a stateful toggle, live structural and
+property updates, both tooltip paths and the dispose/rebuild lifecycle.
 
 #### SideBar
 
@@ -311,28 +334,46 @@ shadowed := wesktop.NewShadowedWidget(myWidget)
 
 #### ActionItem
 
-The central data model for menus and ribbons. Represents a hierarchical action
-with name, description, icons, disabled/hidden state, and a trigger callback.
-Implements `DataPublisher` for reactive UI updates.
+The central data model for menus and ribbons. Represents a hierarchical
+action with a name, description, one icon per state, disabled/hidden
+flags, a trigger callback and optional sub-actions. It is a plain
+`DataPublisher` (see [Data Connector](#data-connector)): every wesktop
+widget bound to it — `FlexButton`, `MiniWidget`, `ActionableMenu`,
+`Ribbon` — updates itself automatically on any change.
 
 ```go
 action := wesktop.NewActionItem(
     "Save",              // name
     "Save current file", // description
-    true,                // actionable
-    false,               // show name on button
-    []fyne.Resource{theme.DocumentSaveIcon()}, // icons
-    false,               // is container
+    true,                // show name on the button
+    false,               // is container (renders as popup submenu)
+    []fyne.Resource{theme.DocumentSaveIcon()}, // icons, one per state
     false,               // disabled
     false,               // hidden
-    0,                   // state (icon index)
-    func(i int) { /* trigger */ },             // callback
-    []*ActionItem{...},  // sub-actions
+    false,               // minimized
+    0,                   // state (visible icon index)
+    func(state int) { /* triggered: receives the current state */ },
+    []*ActionItem{...},  // sub-actions (nil for leaves)
 )
+```
 
-action.SetState(1)    // change icon state
-action.Disable(true)  // disable
-action.Hide(true)     // hide
+Property changes apply to bound widgets immediately:
+
+```go
+action.SetName("Save all")        // bound buttons/menus rename themselves
+action.SetDescription("...")      // hover tooltip text
+action.SetState(1)                // swap the visible icon
+action.Disable(true)              // grey out
+action.Hide(true)                 // remove from view
+```
+
+Structural changes notify that item's own listeners; a rebuilt ribbon
+additionally wants a root publish (see [Ribbon](#ribbon)):
+
+```go
+group.AppendActions(leaf1, leaf2) // append sub-actions
+group.SetActions(leaf3)           // replace the whole child list
+rootItem.NewDataAvaliable()       // full rebuild of bars/menus on the root
 ```
 
 #### ActionableMenu
@@ -591,7 +632,7 @@ competitor, and not a replacement for it.
 
 ## A personal project, as-is
 
-wesktop is a personal project — several applications were and are built
+wesktop is a personal project — personal applications were and are built
 with it — published openly **without warranty and without any support
 obligation**. There is no roadmap, no release cadence and no promise of
 activity: updates arrive when the author needs them, and issues or pull
@@ -599,8 +640,7 @@ requests are read, nothing more.
 
 Publishing it is about keeping it alive, not about a support contract: it
 is MIT-licensed, so if the repository ever goes quiet it remains yours to
-keep, fork and maintain. Being the only user of it would be fine; it
-disappearing would not. The MIT "AS IS" clause is not boilerplate here —
+keep, fork and maintain. The MIT "AS IS" clause is not boilerplate here —
 it is the entire deal.
 
 ---
