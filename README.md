@@ -145,7 +145,7 @@ Custom Fyne-compatible layouts for use with `container.New(layout, objects...)`.
 | `ExpandingFirstUnpaddedHBox/VBox` | First object expands to fill remaining space |
 | `ExpandingLastUnpaddedHBox/VBox` | Last object expands to fill remaining space |
 | `ExpandingFirstPaddedHBox/VBox` | First object expands with padding |
-| `ExpandingLastPaddedVBox/HBox` | Last object expands with padding |
+| `ExpandingLastPaddedVBox` | Last object expands with padding |
 | `ExpandingAllProportionallyPaddedHBox` | All objects expand proportionally to their MinSize, with padding |
 | `GiveUpLastExpandingUnpaddedHBox/VBox` | Last object is sacrificed (hidden, shown back when space returns) when space is insufficient |
 | `StackFixedRatioUnpadded/Padded` | Stacked layout: each object keeps the aspect ratio of its own MinSize, centered |
