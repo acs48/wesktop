@@ -45,6 +45,21 @@ type MaxMaxBox struct {
 	misconfigWarned atomic.Bool
 }
 
+// nonNegativeF clamps a computed dimension at zero.
+func nonNegativeF(v float32) float32 {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+// nonNegativeSize clamps a computed resize target at zero: Fyne renderers
+// have no defined behavior for negative sizes, and undersized containers
+// would otherwise propagate them (positions are deliberately not clamped).
+func nonNegativeSize(w, h float32) fyne.Size {
+	return fyne.NewSize(nonNegativeF(w), nonNegativeF(h))
+}
+
 // MinSize returns object 1's MinSize plus one theme.Padding() per dimension,
 // or 0x0 when the layout does not hold exactly 2 objects.
 func (d *PaddedBox) MinSize(objects []fyne.CanvasObject) fyne.Size {
@@ -56,7 +71,8 @@ func (d *PaddedBox) MinSize(objects []fyne.CanvasObject) fyne.Size {
 }
 
 // Layout resizes object 0 to the full container size at the origin and centers
-// object 1 with a one-theme.Padding() border; sizes are not clamped at zero.
+// object 1 with a one-theme.Padding() border; the computed border size clamps
+// at zero.
 func (d *PaddedBox) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	if len(objects) != 2 {
 		d.warnMisconfig("PaddedBox", len(objects))
@@ -67,7 +83,7 @@ func (d *PaddedBox) Layout(objects []fyne.CanvasObject, containerSize fyne.Size)
 		return
 	}
 	w, h := containerSize.Width-theme.Padding(), containerSize.Height-theme.Padding()
-	objects[1].Resize(fyne.NewSize(w, h))
+	objects[1].Resize(nonNegativeSize(w, h))
 	objects[1].Move(fyne.NewPos(theme.Padding()/2., theme.Padding()/2.))
 	objects[0].Resize(containerSize)
 	objects[0].Move(fyne.NewPos(0., 0.))

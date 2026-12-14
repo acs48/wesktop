@@ -35,8 +35,7 @@ type GiveUpLastExpandingUnpaddedVBox struct {
 // width is not sufficient. Its MinSize() is the MinSize() of the first element.
 // The last element, if visible, is always kept at its MinSize() width. The first element
 // is expanded to fill the container width. Width threshold: the sum of both objects'
-// MinSize widths; the height threshold additionally includes the first object's MinSize
-// height.
+// MinSize widths; height threshold: the larger of the two MinSize heights.
 //
 // Give-up side effects: the layout calls Hide() on the second object when space is
 // insufficient and Show() again when it suffices — application code that hides that
@@ -138,8 +137,8 @@ func (d *GiveUpLastExpandingUnpaddedHBox) Layout(objects []fyne.CanvasObject, co
 
 	realMinSize := fyne.NewSize(0, 0)
 	realMinSize.Height, realMinSize.Width = objects[0].MinSize().Height, objects[0].MinSize().Width+objects[1].MinSize().Width
-	if objects[0].MinSize().Height > realMinSize.Height {
-		realMinSize.Height = objects[0].MinSize().Height
+	if objects[1].MinSize().Height > realMinSize.Height {
+		realMinSize.Height = objects[1].MinSize().Height
 	}
 
 	pos := fyne.NewPos(containerSize.Width, 0.)

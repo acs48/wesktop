@@ -43,7 +43,7 @@ func (d *ShadowedLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 
 // Layout places the content (object 1) at the origin and the shadow (object 0)
 // one theme.Padding() to the bottom-right, both sized to the container minus
-// one theme.Padding() per dimension.
+// one theme.Padding() per dimension (clamped at zero).
 func (d *ShadowedLayout) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	if len(objects) != 2 {
 		d.warnMisconfig(len(objects))
@@ -54,9 +54,9 @@ func (d *ShadowedLayout) Layout(objects []fyne.CanvasObject, containerSize fyne.
 		return
 	}
 	w, h := containerSize.Width-theme.Padding(), containerSize.Height-theme.Padding()
-	objects[1].Resize(fyne.NewSize(w, h))
+	objects[1].Resize(nonNegativeSize(w, h))
 	objects[1].Move(fyne.NewPos(0., 0.))
-	objects[0].Resize(fyne.NewSize(w, h))
+	objects[0].Resize(nonNegativeSize(w, h))
 	objects[0].Move(fyne.NewPos(theme.Padding(), theme.Padding()))
 }
 
@@ -80,15 +80,17 @@ type ShadowedWidget struct {
 
 // NewShadowedWidget is a factory function for a ShadowedWidget. It takes the
 // fyne.CanvasObject to show and wraps it with a shadow rectangle laid out by
-// ShadowedLayout (content added as object 0, shadow rectangle as object 1).
+// ShadowedLayout (shadow rectangle added as object 0, content as object 1 —
+// the layout renders the content on top at the origin with the shadow peeking
+// out to the bottom-right).
 func NewShadowedWidget(obj fyne.CanvasObject) *ShadowedWidget {
 	rv := &ShadowedWidget{
 		mCanvasObj:  obj,
 		mBackground: canvas.NewRectangle(theme.ShadowColor()),
 		mContainer:  container.New(&ShadowedLayout{}),
 	}
-	rv.mContainer.Add(rv.mCanvasObj)
 	rv.mContainer.Add(rv.mBackground)
+	rv.mContainer.Add(rv.mCanvasObj)
 	return rv
 }
 

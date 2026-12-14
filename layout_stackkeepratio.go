@@ -150,7 +150,7 @@ func (d *StackPadded) MinSize(objects []fyne.CanvasObject) fyne.Size {
 func (d *StackPadded) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	for _, o := range objects {
 		nSz := fyne.NewSize(containerSize.Width-theme.Padding()*2., containerSize.Height-theme.Padding()*2.)
-		o.Resize(nSz)
+		o.Resize(nonNegativeSize(nSz.Width, nSz.Height))
 		o.Move(fyne.NewPos(theme.Padding(), theme.Padding()))
 	}
 }

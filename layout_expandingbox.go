@@ -20,7 +20,7 @@ import (
 // Visibility: invisible objects are skipped in layout and excluded from
 // MinSize(); the last object is always laid out even when invisible, so it
 // keeps (and can consume) the expanding slot. When fixed objects overflow the
-// container, the expanded size goes negative (not clamped).
+// container, the expanded size clamps at zero.
 type ExpandingLastUnpaddedVBox struct {
 }
 
@@ -32,7 +32,7 @@ type ExpandingLastUnpaddedVBox struct {
 // Visibility: the first object is always laid out even when invisible (it
 // keeps the expanding slot); other invisible objects are skipped and excluded
 // from MinSize(). Fixed objects are stacked upward from the container bottom;
-// when they overflow, the expanded size goes negative (not clamped).
+// when they overflow, the expanded size clamps at zero.
 type ExpandingFirstUnpaddedVBox struct {
 }
 
@@ -45,7 +45,7 @@ type ExpandingFirstUnpaddedVBox struct {
 // Visibility: invisible objects are skipped in layout and excluded from
 // MinSize(); the last object is always laid out even when invisible, so it
 // keeps (and can consume) the expanding slot. When fixed objects plus gaps
-// overflow the container, the expanded size goes negative (not clamped).
+// overflow the container, the expanded size clamps at zero.
 type ExpandingLastPaddedVBox struct {
 }
 
@@ -56,12 +56,10 @@ type ExpandingLastPaddedVBox struct {
 //
 // Visibility: the first object is always laid out even when invisible (it
 // keeps the expanding slot); other invisible objects are skipped and excluded
-// from MinSize().
-//
-// Note: in the current implementation the theme.Padding() gaps are applied
-// between consecutive fixed objects only — the bottom-most fixed object is
-// seated one theme.Padding() below the container bottom edge, and no gap is
-// left between the expanding object and the first fixed object.
+// from MinSize(). Fixed objects are stacked upward from the container bottom
+// (the last one flush with the edge) separated by one theme.Padding() gap;
+// the expanding object keeps a one-padding gap before the first fixed object,
+// and its size clamps at zero on overflow.
 type ExpandingFirstPaddedVBox struct {
 }
 
@@ -73,7 +71,7 @@ type ExpandingFirstPaddedVBox struct {
 // Visibility: the first object is always laid out even when invisible (it
 // keeps the expanding slot); other invisible objects are skipped and excluded
 // from MinSize(). Fixed objects are stacked leftward from the container right
-// edge; when they overflow, the expanded size goes negative (not clamped).
+// edge; when they overflow, the expanded size clamps at zero.
 type ExpandingFirstUnpaddedHBox struct {
 }
 
@@ -85,7 +83,7 @@ type ExpandingFirstUnpaddedHBox struct {
 // Visibility: invisible objects are skipped in layout and excluded from
 // MinSize(); the last object is always laid out even when invisible, so it
 // keeps (and can consume) the expanding slot. When fixed objects overflow the
-// container, the expanded size goes negative (not clamped).
+// container, the expanded size clamps at zero.
 type ExpandingLastUnpaddedHBox struct {
 }
 
@@ -96,11 +94,10 @@ type ExpandingLastUnpaddedHBox struct {
 //
 // Visibility: the first object is always laid out even when invisible (it
 // keeps the expanding slot); other invisible objects are skipped and excluded
-// from MinSize().
-//
-// Note: in the current implementation the theme.Padding() gaps are applied
-// between consecutive fixed objects only — no gap is left between the
-// expanding object and the first fixed object.
+// from MinSize(). Fixed objects are stacked leftward from the container right
+// edge (the last one flush with the edge) separated by one theme.Padding()
+// gap; the expanding object keeps a one-padding gap before the first fixed
+// object, and its size clamps at zero on overflow.
 type ExpandingFirstPaddedHBox struct {
 }
 
@@ -157,7 +154,7 @@ func (d *ExpandingLastUnpaddedVBox) Layout(objects []fyne.CanvasObject, containe
 			pos.Y += size.Height
 		} else {
 			size := containerSize.Subtract(pos)
-			o.Resize(size)
+			o.Resize(nonNegativeSize(size.Width, size.Height))
 			o.Move(pos)
 		}
 	}
@@ -208,7 +205,7 @@ func (d *ExpandingFirstUnpaddedVBox) Layout(objects []fyne.CanvasObject, contain
 	if len(visibleObjects) > 0 {
 		o := visibleObjects[0]
 		size := fyne.NewSize(containerSize.Width, pos.Y)
-		o.Resize(size)
+		o.Resize(nonNegativeSize(size.Width, size.Height))
 		o.Move(fyne.NewPos(0, 0))
 	}
 }
@@ -260,7 +257,7 @@ func (d *ExpandingLastPaddedVBox) Layout(objects []fyne.CanvasObject, containerS
 			pos.Y += size.Height + theme.Padding()
 		} else {
 			size := containerSize.Subtract(pos)
-			o.Resize(size)
+			o.Resize(nonNegativeSize(size.Width, size.Height))
 			o.Move(pos)
 		}
 	}
@@ -303,7 +300,7 @@ func (d *ExpandingFirstPaddedVBox) Layout(objects []fyne.CanvasObject, container
 		}
 	}
 
-	pos := fyne.NewPos(0, containerSize.Height+theme.Padding())
+	pos := fyne.NewPos(0, containerSize.Height)
 	for i := len(visibleObjects) - 1; i > 0; i-- {
 		o := visibleObjects[i]
 		size := o.MinSize()
@@ -319,8 +316,11 @@ func (d *ExpandingFirstPaddedVBox) Layout(objects []fyne.CanvasObject, container
 	}
 	if len(visibleObjects) > 0 {
 		o := visibleObjects[0]
-		size := fyne.NewSize(containerSize.Width, pos.Y)
-		o.Resize(size)
+		h := pos.Y
+		if len(visibleObjects) > 1 {
+			h -= theme.Padding()
+		}
+		o.Resize(nonNegativeSize(containerSize.Width, h))
 		o.Move(fyne.NewPos(0, 0))
 	}
 }
@@ -369,7 +369,7 @@ func (d *ExpandingLastUnpaddedHBox) Layout(objects []fyne.CanvasObject, containe
 		} else {
 			size := containerSize.Subtract(pos)
 
-			o.Resize(size)
+			o.Resize(nonNegativeSize(size.Width, size.Height))
 			o.Move(pos)
 		}
 	}
@@ -427,7 +427,7 @@ func (d *ExpandingFirstUnpaddedHBox) Layout(objects []fyne.CanvasObject, contain
 		o := visibleObj[0]
 
 		size := fyne.NewSize(pos.X, containerSize.Height)
-		o.Resize(size)
+		o.Resize(nonNegativeSize(size.Width, size.Height))
 		o.Move(fyne.NewPos(0, 0))
 	}
 }
@@ -487,8 +487,11 @@ func (d *ExpandingFirstPaddedHBox) Layout(objects []fyne.CanvasObject, container
 	if len(visibleObj) > 0 {
 		o := visibleObj[0]
 
-		size := fyne.NewSize(pos.X, containerSize.Height)
-		o.Resize(size)
+		w := pos.X
+		if len(visibleObj) > 1 {
+			w -= theme.Padding()
+		}
+		o.Resize(nonNegativeSize(w, containerSize.Height))
 		o.Move(fyne.NewPos(0, 0))
 	}
 }

@@ -16,7 +16,7 @@ import (
 // (container height / visible object count) and the container width.
 // MinSize() is the widest visible child width and the sum of visible child
 // heights. Invisible objects are excluded from MinSize() and collapsed to 0x0
-// by Layout(). Computed sizes are not clamped at zero.
+// by Layout(). Computed sizes are clamped at zero.
 type EquallySpacedUnpaddedVBox struct{}
 
 // EquallySpacedUnpaddedHBox is a Fyne-compatible layout: a horizontal box
@@ -24,7 +24,7 @@ type EquallySpacedUnpaddedVBox struct{}
 // (container width / visible object count) and the container height.
 // MinSize() is the sum of visible child widths and the tallest visible child
 // height. Invisible objects are excluded from MinSize() and collapsed to 0x0
-// by Layout(). Computed sizes are not clamped at zero.
+// by Layout(). Computed sizes are clamped at zero.
 type EquallySpacedUnpaddedHBox struct{}
 
 // EquallySpacedPaddedVBox is a Fyne-compatible layout: a vertical box where
@@ -33,8 +33,8 @@ type EquallySpacedUnpaddedHBox struct{}
 // object count — and the container width. MinSize() is the widest visible
 // child width and the sum of visible child heights plus the gaps; it is 0
 // height when there are no visible children. Invisible objects are excluded
-// from MinSize() and collapsed to 0x0 by Layout(). Computed sizes are not
-// clamped: a container smaller than the total gaps yields negative sizes.
+// from MinSize() and collapsed to 0x0 by Layout(). Computed sizes are clamped
+// at zero: a container smaller than the total gaps yields zero-sized children.
 type EquallySpacedPaddedVBox struct{}
 
 // EquallySpacedPaddedHBox is a Fyne-compatible layout: a horizontal box where
@@ -43,8 +43,8 @@ type EquallySpacedPaddedVBox struct{}
 // object count — and the container height. MinSize() is the sum of visible
 // child widths plus the gaps and the tallest visible child height; it is 0
 // width when there are no visible children. Invisible objects are excluded
-// from MinSize() and collapsed to 0x0 by Layout(). Computed sizes are not
-// clamped: a container smaller than the total gaps yields negative sizes.
+// from MinSize() and collapsed to 0x0 by Layout(). Computed sizes are clamped
+// at zero: a container smaller than the total gaps yields zero-sized children.
 type EquallySpacedPaddedHBox struct{}
 
 // MinSize returns the widest visible child width and the sum of visible child
@@ -77,7 +77,7 @@ func (d *EquallySpacedUnpaddedVBox) Layout(objects []fyne.CanvasObject, containe
 
 	commonHeight := float32(0.)
 	if numObj > 0 {
-		commonHeight = containerSize.Height / float32(numObj)
+		commonHeight = nonNegativeF(containerSize.Height / float32(numObj))
 	}
 
 	for _, o := range objects {
@@ -124,7 +124,7 @@ func (d *EquallySpacedUnpaddedHBox) Layout(objects []fyne.CanvasObject, containe
 
 	commonWidth := float32(0.)
 	if numObj > 0 {
-		commonWidth = containerSize.Width / float32(numObj)
+		commonWidth = nonNegativeF(containerSize.Width / float32(numObj))
 	}
 
 	for _, o := range objects {
@@ -178,7 +178,7 @@ func (d *EquallySpacedPaddedVBox) Layout(objects []fyne.CanvasObject, containerS
 
 	commonHeight := float32(0.)
 	if numObj > 0 {
-		commonHeight = (containerSize.Height - theme.Padding()*float32(numObj-1)) / float32(numObj)
+		commonHeight = nonNegativeF((containerSize.Height - theme.Padding()*float32(numObj-1)) / float32(numObj))
 	}
 
 	for _, o := range objects {
@@ -233,7 +233,7 @@ func (d *EquallySpacedPaddedHBox) Layout(objects []fyne.CanvasObject, containerS
 
 	commonWidth := float32(0.)
 	if numObj > 0 {
-		commonWidth = (containerSize.Width - theme.Padding()*float32(numObj-1)) / float32(numObj)
+		commonWidth = nonNegativeF((containerSize.Width - theme.Padding()*float32(numObj-1)) / float32(numObj))
 	}
 
 	for _, o := range objects {

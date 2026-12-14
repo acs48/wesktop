@@ -44,10 +44,10 @@ func main() {
 		widget.NewLabel("Both fill"),
 	)
 
-	// --- ShadowedLayout: content with shadow offset ---
+	// --- ShadowedLayout: content with shadow offset (object 0 = shadow, object 1 = content) ---
 	shadowedBox := container.New(&wesktop.ShadowedLayout{},
-		widget.NewLabel("Shadowed content"),
 		canvas.NewRectangle(theme.ShadowColor()),
+		widget.NewLabel("Shadowed content"),
 	)
 
 	// --- EquallySpacedPaddedHBox: equal width with padding ---

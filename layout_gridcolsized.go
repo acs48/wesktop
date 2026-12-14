@@ -22,7 +22,8 @@ import (
 // and the container must hold exactly Cols objects, otherwise Layout collapses
 // all children to 0x0 at the origin (warned once through logutil, source
 // "layout"). When the weights sum to zero or less there is no ratio to keep
-// and the width is split equally. Individual weights are not clamped.
+// and the width is split equally. Individual weights are not clamped, but the
+// resulting column sizes clamp at zero (positions keep the computed offsets).
 //
 // MinSize() is a fixed 100 width (a hint, not derived from the weights) and
 // the tallest child's MinSize height; an empty container reports (100, 20).
@@ -86,7 +87,7 @@ func (d *GridWithSizedColumns) Layout(objects []fyne.CanvasObject, containerSize
 	comScaled := float32(0.)
 	for i, o := range objects {
 		o.Move(fyne.NewPos(comScaled, 0.))
-		o.Resize(fyne.NewSize(d.RelativeSizes[i]/scaler*w, h))
+		o.Resize(nonNegativeSize(d.RelativeSizes[i]/scaler*w, h))
 		comScaled += d.RelativeSizes[i] / scaler * w
 	}
 
