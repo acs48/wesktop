@@ -8,17 +8,34 @@ package wesktop
 
 import (
 	"math"
+	"sync/atomic"
 
 	"fyne.io/fyne/v2"
+
+	"github.com/acs48/logutil"
 )
 
-// PaddedBox is a fyne compatible layout. It must have 2 fyne.CanvasObjects and will lay them out
-// filling the container size for the first one, and centered with a theme.Padding() border the second one
+// GridWithSizedColumns is a Fyne-compatible single-row grid layout: Cols cells
+// laid out side by side filling the container height, each column's width
+// proportional to its RelativeSizes weight (width_i = RelativeSizes_i /
+// sum(RelativeSizes) * container width). RelativeSizes must have Cols entries
+// and the container must hold exactly Cols objects, otherwise Layout collapses
+// all children to 0x0 at the origin (warned once through logutil, source
+// "layout"). When the weights sum to zero or less there is no ratio to keep
+// and the width is split equally. Individual weights are not clamped.
+//
+// MinSize() is a fixed 100 width (a hint, not derived from the weights) and
+// the tallest child's MinSize height; an empty container reports (100, 20).
+// Visibility does not affect either MinSize() or Layout().
 type GridWithSizedColumns struct {
 	Cols          int
 	RelativeSizes []float32
+
+	misconfigWarned atomic.Bool
 }
 
+// MinSize returns a fixed 100 width and the tallest child's MinSize height,
+// or (100, 20) for an empty container.
 func (d *GridWithSizedColumns) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	if len(objects) == 0 {
 		return fyne.NewSize(100, 20)
@@ -31,9 +48,15 @@ func (d *GridWithSizedColumns) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	}
 	return fyne.NewSize(100, minh)
 }
+
+// Layout lays the Cols objects out in one row, column widths proportional to
+// RelativeSizes; falls back to an equal split when the weights sum to zero or
+// less, and collapses all children to 0x0 when the object or weight count does
+// not match Cols.
 func (d *GridWithSizedColumns) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	w, h := containerSize.Width, containerSize.Height
 	if len(objects) != d.Cols || len(d.RelativeSizes) != d.Cols {
+		d.warnMisconfig(len(objects), len(d.RelativeSizes))
 		for _, o := range objects {
 			o.Resize(fyne.NewSize(0., 0.))
 			o.Move(fyne.NewPos(0., 0.))
@@ -67,4 +90,12 @@ func (d *GridWithSizedColumns) Layout(objects []fyne.CanvasObject, containerSize
 		comScaled += d.RelativeSizes[i] / scaler * w
 	}
 
+}
+
+// warnMisconfig logs the first count-mismatch usage per layout instance
+// through the global logutil logger (hot paths stay quiet afterwards).
+func (d *GridWithSizedColumns) warnMisconfig(objs, sizes int) {
+	if d.misconfigWarned.CompareAndSwap(false, true) {
+		logutil.Warn("layout", "GridWithSizedColumns: Cols=%d but got %d objects and %d relative sizes: children collapsed to 0x0", d.Cols, objs, sizes)
+	}
 }

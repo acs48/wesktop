@@ -7,51 +7,70 @@
 package wesktop
 
 import (
+	"sync/atomic"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/acs48/logutil"
 )
 
-/*
-ShadowedLayout is a Fyne compatible layout. It defines a tiled layout
-of maximum 2 objects, where the first element is in the top-left corner
-and the second in the bottom-right. Its MinSize() is the MinSize() of the first element
-+ one theme.Padding() for both width and height. It is the typical layout of a shadowed
-content where the first element is the content and the second a rectangle for the shadow.
-*/
-type ShadowedLayout struct{}
-
-func (d *ShadowedLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
-	w, h := float32(0), float32(0)
-	if len(objects) != 2 {
-		w, h = 0., 0.
-		return fyne.NewSize(w, h)
-	}
-	w = objects[1].MinSize().Width + theme.Padding()
-	h = objects[1].MinSize().Height + theme.Padding()
-	return fyne.NewSize(w, h)
+// ShadowedLayout is a Fyne-compatible layout for exactly 2 fyne.CanvasObjects,
+// intended for shadowed content: add the shadow rectangle as object 0 and the
+// content as object 1. Object 1 (content) is placed at the container origin
+// sized to the container minus one theme.Padding() per dimension; object 0
+// (shadow) gets the same size offset by one theme.Padding() to the bottom-right,
+// where it peeks out from behind the content (object 1 is rendered on top).
+// MinSize() is object 1's MinSize plus one theme.Padding() per dimension.
+// With any other object count, MinSize() is 0x0 and Layout collapses all
+// children to 0x0 at the origin (warned once through logutil, source "layout").
+type ShadowedLayout struct {
+	misconfigWarned atomic.Bool
 }
-func (d *ShadowedLayout) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
-	w, h := containerSize.Width-theme.Padding(), containerSize.Height-theme.Padding()
+
+// MinSize returns object 1's (content's) MinSize plus one theme.Padding() per
+// dimension, or 0x0 when the layout does not hold exactly 2 objects.
+func (d *ShadowedLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	if len(objects) != 2 {
+		d.warnMisconfig(len(objects))
+		return fyne.NewSize(0., 0.)
+	}
+	return fyne.NewSize(objects[1].MinSize().Width+theme.Padding(), objects[1].MinSize().Height+theme.Padding())
+}
+
+// Layout places the content (object 1) at the origin and the shadow (object 0)
+// one theme.Padding() to the bottom-right, both sized to the container minus
+// one theme.Padding() per dimension.
+func (d *ShadowedLayout) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
+	if len(objects) != 2 {
+		d.warnMisconfig(len(objects))
 		for _, o := range objects {
 			o.Resize(fyne.NewSize(0., 0.))
 			o.Move(fyne.NewPos(0., 0.))
 		}
 		return
 	}
+	w, h := containerSize.Width-theme.Padding(), containerSize.Height-theme.Padding()
 	objects[1].Resize(fyne.NewSize(w, h))
 	objects[1].Move(fyne.NewPos(0., 0.))
 	objects[0].Resize(fyne.NewSize(w, h))
 	objects[0].Move(fyne.NewPos(theme.Padding(), theme.Padding()))
 }
 
-/*
-ShadowedWidget is a Fyne compatible fine.Widget. It just shows a user defined
-content, adding a backround rectangle as shadow. It uses ShadowedLayout layout
-*/
+// warnMisconfig logs the first wrong-object-count usage per layout instance
+// through the global logutil logger (hot paths stay quiet afterwards).
+func (d *ShadowedLayout) warnMisconfig(got int) {
+	if d.misconfigWarned.CompareAndSwap(false, true) {
+		logutil.Warn("layout", "ShadowedLayout expects exactly 2 objects, got %d: children collapsed to 0x0", got)
+	}
+}
+
+// ShadowedWidget is a Fyne compatible fyne.Widget. It shows a user-defined
+// content object with a background rectangle rendered as a shadow, using the
+// ShadowedLayout layout.
 type ShadowedWidget struct {
 	widget.BaseWidget
 	mCanvasObj  fyne.CanvasObject
@@ -59,10 +78,9 @@ type ShadowedWidget struct {
 	mContainer  *fyne.Container
 }
 
-/*
-NewShadowedWidget is a factory function for a ShadowedWidget. Requires a fyne.CanvasObject
-as input, to which it will apply a shadow
-*/
+// NewShadowedWidget is a factory function for a ShadowedWidget. It takes the
+// fyne.CanvasObject to show and wraps it with a shadow rectangle laid out by
+// ShadowedLayout (content added as object 0, shadow rectangle as object 1).
 func NewShadowedWidget(obj fyne.CanvasObject) *ShadowedWidget {
 	rv := &ShadowedWidget{
 		mCanvasObj:  obj,
@@ -74,15 +92,19 @@ func NewShadowedWidget(obj fyne.CanvasObject) *ShadowedWidget {
 	return rv
 }
 
+// CreateRenderer builds the widget renderer around the internal container.
 func (t *ShadowedWidget) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(t.mContainer)
 }
 
+// MinSize returns the content's MinSize plus one theme.Padding() per dimension.
 func (t *ShadowedWidget) MinSize() fyne.Size {
 	w, h := t.mCanvasObj.MinSize().Width, t.mCanvasObj.MinSize().Height
 	return fyne.NewSize(w+theme.Padding(), h+theme.Padding())
 }
 
+// Refresh repaints the shadow rectangle (theme shadow fill, foreground stroke)
+// and the content object.
 func (t *ShadowedWidget) Refresh() {
 	t.mBackground.FillColor = theme.ShadowColor()
 	t.mBackground.StrokeColor = theme.ForegroundColor()

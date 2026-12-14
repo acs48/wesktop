@@ -25,6 +25,9 @@
 //   - GiveUpLastExpandingUnpaddedVBox, GiveUpLastExpandingUnpaddedHBox: Sacrifice last object
 //   - ShadowedLayout: Two-object layout with offset shadow effect
 //   - StackFixedRatioUnpadded, StackFixedRatioPadded, StackPadded: Stacked layouts with ratio support
+//   - GridWithSizedColumns: Single-row grid with relative column widths
+//
+// Ready-made containers: NewExpandingFirstVBox, NewExpandingLastVBox.
 //
 // # Fyne-compatible Widgets
 //
@@ -37,6 +40,7 @@
 //   - Ribbon: Ribbon-style toolbar with hierarchical action menus
 //   - SideBar: Vertical sidebar widget for navigation
 //   - DateTimePicker: Date and time selection widget
+//   - ShadowedWidget: Content wrapper rendering a background shadow rectangle
 //
 // # Utilities
 //

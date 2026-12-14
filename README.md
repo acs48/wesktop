@@ -146,10 +146,17 @@ Custom Fyne-compatible layouts for use with `container.New(layout, objects...)`.
 | `ExpandingLastUnpaddedHBox/VBox` | Last object expands to fill remaining space |
 | `ExpandingFirstPaddedHBox/VBox` | First object expands with padding |
 | `ExpandingLastPaddedVBox/HBox` | Last object expands with padding |
-| `GiveUpLastExpandingUnpaddedHBox/VBox` | Last object is sacrificed (zero size) when space is insufficient |
-| `StackFixedRatioUnpadded/Padded` | Stacked layout maintaining a fixed aspect ratio |
+| `ExpandingAllProportionallyPaddedHBox` | All objects expand proportionally to their MinSize, with padding |
+| `GiveUpLastExpandingUnpaddedHBox/VBox` | Last object is sacrificed (hidden, shown back when space returns) when space is insufficient |
+| `StackFixedRatioUnpadded/Padded` | Stacked layout: each object keeps the aspect ratio of its own MinSize, centered |
 | `StackPadded` | Stacked layout with padding |
-| `GridWithSizedColumns` | Grid layout with configurable column count and relative widths |
+| `GridWithSizedColumns` | Single-row grid with a configurable column count and relative column widths |
+
+`ShadowedWidget` wraps any content with a shadow rectangle (`ShadowedLayout`),
+and `NewExpandingFirstVBox`/`NewExpandingLastVBox` build ready-made containers
+for the expanding layouts. Each type's doc comment specifies its exact
+`MinSize`/`Layout` contract, including visibility and undersized-container
+handling.
 
 **Example: Using PaddedBox**
 

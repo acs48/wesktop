@@ -11,28 +11,32 @@ import (
 	"fyne.io/fyne/v2/theme"
 )
 
-/*
-StackFixedRatioUnpadded is a Fyne compatible layout. It defines a stack-like layout
-where elements are tiled one on top of the other filling the container size,
-but with the difference that it keeps the ratio between width and height as from each object
-MinSize() constant.
-*/
+// StackFixedRatioUnpadded is a Fyne compatible layout. It defines a stack-like
+// layout where elements are tiled one on top of the other filling the container
+// size, but with the difference that it keeps the ratio between width and height
+// as from each object MinSize() constant: every object is scaled to the largest
+// size that fits the container at its own MinSize aspect ratio and is centered.
+// MinSize() is the largest MinSize among visible objects (visibility only
+// affects MinSize; Layout positions and resizes every object, visible or not).
 type StackFixedRatioUnpadded struct{}
 
-/*
-StackFixedRatioPadded is a Fyne compatible layout. It defines a stack-like layout
-where elements are tiled one on top of the other filling the container size,
-but with the difference that it keeps the ratio between width and height as from each object
-MinSize() constant. It also adds an empty border around each object of 1 theme.Padding() size
-*/
+// StackFixedRatioPadded is a Fyne compatible layout. It behaves like
+// StackFixedRatioUnpadded, but keeps a border of one theme.Padding() around
+// the content: objects are fitted (ratio-kept, centered) into the container
+// minus 2 * theme.Padding() per dimension and offset by one theme.Padding();
+// MinSize() is the largest visible-object MinSize plus 2 * theme.Padding() per
+// dimension.
 type StackFixedRatioPadded struct{}
 
-/*
-StackPadded is a Fyne compatible layout. It behaves like container.NewStack()
-but adds an empty border around each object of 1 theme.Padding() size
-*/
+// StackPadded is a Fyne compatible layout. It behaves like container.NewStack():
+// all objects are resized to fill the container and overlap at the same place,
+// but it keeps a border of one theme.Padding(): objects are sized to the
+// container minus 2 * theme.Padding() per dimension and placed at
+// (theme.Padding(), theme.Padding()). MinSize() is the largest visible-object
+// MinSize plus 2 * theme.Padding() per dimension.
 type StackPadded struct{}
 
+// MinSize returns the largest visible object's MinSize per dimension.
 func (d *StackFixedRatioUnpadded) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	w, h := float32(0), float32(0)
 	for _, o := range objects {
@@ -74,6 +78,8 @@ func ratioFitSize(baseSize, avail fyne.Size) fyne.Size {
 	return fyne.NewSize(baseSize.Width*minrat, baseSize.Height*minrat)
 }
 
+// Layout resizes every object (visible or not) to the largest ratio-kept size
+// fitting the container and centers it.
 func (d *StackFixedRatioUnpadded) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	for _, o := range objects {
 		fullSize := ratioFitSize(o.MinSize(), containerSize)
@@ -86,6 +92,8 @@ func (d *StackFixedRatioUnpadded) Layout(objects []fyne.CanvasObject, containerS
 	}
 }
 
+// MinSize returns the largest visible object's MinSize plus 2 * theme.Padding()
+// per dimension.
 func (d *StackFixedRatioPadded) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	w, h := float32(0), float32(0)
 	for _, o := range objects {
@@ -101,6 +109,10 @@ func (d *StackFixedRatioPadded) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	}
 	return fyne.NewSize(w+theme.Padding()*2., h+theme.Padding()*2.)
 }
+
+// Layout resizes every object (visible or not) to the largest ratio-kept size
+// fitting the container minus a one-padding border and centers it inside that
+// border.
 func (d *StackFixedRatioPadded) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	unpaddedSize := fyne.NewSize(containerSize.Width-theme.Padding()*2., containerSize.Height-theme.Padding()*2.)
 
@@ -115,6 +127,8 @@ func (d *StackFixedRatioPadded) Layout(objects []fyne.CanvasObject, containerSiz
 	}
 }
 
+// MinSize returns the largest visible object's MinSize plus 2 * theme.Padding()
+// per dimension.
 func (d *StackPadded) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	w, h := float32(0), float32(0)
 	for _, o := range objects {
@@ -130,6 +144,9 @@ func (d *StackPadded) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	}
 	return fyne.NewSize(w+theme.Padding()*2., h+theme.Padding()*2.)
 }
+
+// Layout resizes every object (visible or not) to the container minus a
+// one-padding border and stacks them all at that offset.
 func (d *StackPadded) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	for _, o := range objects {
 		nSz := fyne.NewSize(containerSize.Width-theme.Padding()*2., containerSize.Height-theme.Padding()*2.)

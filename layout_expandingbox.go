@@ -16,6 +16,11 @@ import (
 // without any padding, which keeps the height of all objects except the last at
 // their MinSize(), and expands the last element height to fill the container height.
 // Width of all objects is the container width.
+//
+// Visibility: invisible objects are skipped in layout and excluded from
+// MinSize(); the last object is always laid out even when invisible, so it
+// keeps (and can consume) the expanding slot. When fixed objects overflow the
+// container, the expanded size goes negative (not clamped).
 type ExpandingLastUnpaddedVBox struct {
 }
 
@@ -23,13 +28,24 @@ type ExpandingLastUnpaddedVBox struct {
 // without any padding, which keeps the height of all objects except the first at
 // their MinSize(), and expands the first element height to fill the container height.
 // Width of all objects is the container width.
+//
+// Visibility: the first object is always laid out even when invisible (it
+// keeps the expanding slot); other invisible objects are skipped and excluded
+// from MinSize(). Fixed objects are stacked upward from the container bottom;
+// when they overflow, the expanded size goes negative (not clamped).
 type ExpandingFirstUnpaddedVBox struct {
 }
 
 // ExpandingLastPaddedVBox is a Fyne compatible layout. It defines a vertical box
 // with padding, which keeps the height of all objects except the last at
 // their MinSize(), and expands the last element height to fill the container height.
-// Width of all objects is the container width.
+// Width of all objects is the container width. Consecutive laid-out objects are
+// separated by one theme.Padding() gap.
+//
+// Visibility: invisible objects are skipped in layout and excluded from
+// MinSize(); the last object is always laid out even when invisible, so it
+// keeps (and can consume) the expanding slot. When fixed objects plus gaps
+// overflow the container, the expanded size goes negative (not clamped).
 type ExpandingLastPaddedVBox struct {
 }
 
@@ -37,35 +53,70 @@ type ExpandingLastPaddedVBox struct {
 // with padding, which keeps the height of all objects except the first at
 // their MinSize(), and expands the first element height to fill the container height.
 // Width of all objects is the container width.
+//
+// Visibility: the first object is always laid out even when invisible (it
+// keeps the expanding slot); other invisible objects are skipped and excluded
+// from MinSize().
+//
+// Note: in the current implementation the theme.Padding() gaps are applied
+// between consecutive fixed objects only — the bottom-most fixed object is
+// seated one theme.Padding() below the container bottom edge, and no gap is
+// left between the expanding object and the first fixed object.
 type ExpandingFirstPaddedVBox struct {
 }
 
 // ExpandingFirstUnpaddedHBox is a Fyne compatible layout. It defines a horizontal box
 // without padding, which keeps the width of all objects except the first at
-// their MinSize(), and expands the first element width to fill the container height.
+// their MinSize(), and expands the first element width to fill the container width.
 // Height of all objects is the container height.
+//
+// Visibility: the first object is always laid out even when invisible (it
+// keeps the expanding slot); other invisible objects are skipped and excluded
+// from MinSize(). Fixed objects are stacked leftward from the container right
+// edge; when they overflow, the expanded size goes negative (not clamped).
 type ExpandingFirstUnpaddedHBox struct {
 }
 
 // ExpandingLastUnpaddedHBox is a Fyne compatible layout. It defines a horizontal box
 // without padding, which keeps the width of all objects except the last at
-// their MinSize(), and expands the last element width to fill the container height.
+// their MinSize(), and expands the last element width to fill the container width.
 // Height of all objects is the container height.
+//
+// Visibility: invisible objects are skipped in layout and excluded from
+// MinSize(); the last object is always laid out even when invisible, so it
+// keeps (and can consume) the expanding slot. When fixed objects overflow the
+// container, the expanded size goes negative (not clamped).
 type ExpandingLastUnpaddedHBox struct {
 }
 
 // ExpandingFirstPaddedHBox is a Fyne compatible layout. It defines a horizontal box
-// with padding, which keeps the width of all objects except the last at
-// their MinSize(), and expands the last element width to fill the container height.
+// with padding, which keeps the width of all objects except the first at
+// their MinSize(), and expands the first element width to fill the container width.
 // Height of all objects is the container height.
+//
+// Visibility: the first object is always laid out even when invisible (it
+// keeps the expanding slot); other invisible objects are skipped and excluded
+// from MinSize().
+//
+// Note: in the current implementation the theme.Padding() gaps are applied
+// between consecutive fixed objects only — no gap is left between the
+// expanding object and the first fixed object.
 type ExpandingFirstPaddedHBox struct {
 }
 
 // ExpandingAllProportionallyPaddedHBox is a Fyne compatible layout. It defines a horizontal box
 // with padding, height of all elements is the container height, width of each element is calculated
 // to keep the same ratio between width and height as from their MinSize()
+//
+// Visibility: invisible objects are skipped in layout and excluded from
+// MinSize(). When the container is wider than the children need, the extra
+// width is distributed proportionally to every object's MinSize width;
+// otherwise every object keeps its MinSize width (overflowing the container
+// if the objects do not fit).
 type ExpandingAllProportionallyPaddedHBox struct{}
 
+// MinSize returns the widest visible child width and the sum of visible child
+// heights.
 func (d *ExpandingLastUnpaddedVBox) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	w, h := float32(0), float32(0)
 	for _, o := range objects {
@@ -79,6 +130,9 @@ func (d *ExpandingLastUnpaddedVBox) MinSize(objects []fyne.CanvasObject) fyne.Si
 	}
 	return fyne.NewSize(w, h)
 }
+
+// Layout stacks visible objects from the top at their MinSize height and gives
+// the last laid-out object the remaining height.
 func (d *ExpandingLastUnpaddedVBox) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	pos := fyne.NewPos(0, 0)
 
@@ -109,6 +163,8 @@ func (d *ExpandingLastUnpaddedVBox) Layout(objects []fyne.CanvasObject, containe
 	}
 }
 
+// MinSize returns the widest visible child width and the sum of visible child
+// heights.
 func (d *ExpandingFirstUnpaddedVBox) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	w, h := float32(0), float32(0)
 	for _, o := range objects {
@@ -122,6 +178,9 @@ func (d *ExpandingFirstUnpaddedVBox) MinSize(objects []fyne.CanvasObject) fyne.S
 	}
 	return fyne.NewSize(w, h)
 }
+
+// Layout stacks fixed objects upward from the container bottom at their
+// MinSize height and gives the first object the remaining height from the top.
 func (d *ExpandingFirstUnpaddedVBox) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	pos := fyne.NewPos(0, containerSize.Height)
 
@@ -154,6 +213,8 @@ func (d *ExpandingFirstUnpaddedVBox) Layout(objects []fyne.CanvasObject, contain
 	}
 }
 
+// MinSize returns the widest visible child width and the sum of visible child
+// heights plus one theme.Padding() per gap.
 func (d *ExpandingLastPaddedVBox) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	w, h := float32(0), float32(0)
 	visibleObj := 0
@@ -172,6 +233,9 @@ func (d *ExpandingLastPaddedVBox) MinSize(objects []fyne.CanvasObject) fyne.Size
 	}
 	return fyne.NewSize(w, h)
 }
+
+// Layout stacks visible objects from the top at their MinSize height, one
+// theme.Padding() apart, and gives the last laid-out object the remaining height.
 func (d *ExpandingLastPaddedVBox) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	pos := fyne.NewPos(0, 0)
 
@@ -202,6 +266,8 @@ func (d *ExpandingLastPaddedVBox) Layout(objects []fyne.CanvasObject, containerS
 	}
 }
 
+// MinSize returns the widest visible child width and the sum of visible child
+// heights plus one theme.Padding() per gap.
 func (d *ExpandingFirstPaddedVBox) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	w, h := float32(0), float32(0)
 	visibleObj := 0
@@ -220,6 +286,10 @@ func (d *ExpandingFirstPaddedVBox) MinSize(objects []fyne.CanvasObject) fyne.Siz
 	}
 	return fyne.NewSize(w, h)
 }
+
+// Layout stacks fixed objects upward from one theme.Padding() below the
+// container bottom (one theme.Padding() apart from each other) at their
+// MinSize height and gives the first object the remaining height from the top.
 func (d *ExpandingFirstPaddedVBox) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	visibleObjects := make([]fyne.CanvasObject, 0)
 	if len(objects) > 0 {
@@ -249,12 +319,14 @@ func (d *ExpandingFirstPaddedVBox) Layout(objects []fyne.CanvasObject, container
 	}
 	if len(visibleObjects) > 0 {
 		o := visibleObjects[0]
-		size := fyne.NewSize(containerSize.Width, pos.Y /*-theme.Padding()*/)
+		size := fyne.NewSize(containerSize.Width, pos.Y)
 		o.Resize(size)
 		o.Move(fyne.NewPos(0, 0))
 	}
 }
 
+// MinSize returns the sum of visible child widths and the tallest visible
+// child height.
 func (d *ExpandingLastUnpaddedHBox) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	w, h := float32(0), float32(0)
 	for _, o := range objects {
@@ -268,6 +340,9 @@ func (d *ExpandingLastUnpaddedHBox) MinSize(objects []fyne.CanvasObject) fyne.Si
 	}
 	return fyne.NewSize(w, h)
 }
+
+// Layout places visible objects from the left at their MinSize width and gives
+// the last laid-out object the remaining width.
 func (d *ExpandingLastUnpaddedHBox) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	pos := fyne.NewPos(0, 0)
 
@@ -300,6 +375,8 @@ func (d *ExpandingLastUnpaddedHBox) Layout(objects []fyne.CanvasObject, containe
 	}
 }
 
+// MinSize returns the sum of visible child widths and the tallest visible
+// child height.
 func (d *ExpandingFirstUnpaddedHBox) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	visibleObj := make([]fyne.CanvasObject, 0)
 
@@ -319,6 +396,9 @@ func (d *ExpandingFirstUnpaddedHBox) MinSize(objects []fyne.CanvasObject) fyne.S
 	}
 	return fyne.NewSize(w, h)
 }
+
+// Layout stacks fixed objects leftward from the container right edge at their
+// MinSize width and gives the first object the remaining width from the left.
 func (d *ExpandingFirstUnpaddedHBox) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	pos := fyne.NewPos(containerSize.Width, 0)
 
@@ -352,6 +432,8 @@ func (d *ExpandingFirstUnpaddedHBox) Layout(objects []fyne.CanvasObject, contain
 	}
 }
 
+// MinSize returns the sum of visible child widths plus one theme.Padding()
+// per gap and the tallest visible child height.
 func (d *ExpandingFirstPaddedHBox) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	w, h := float32(0), float32(0)
 
@@ -371,6 +453,10 @@ func (d *ExpandingFirstPaddedHBox) MinSize(objects []fyne.CanvasObject) fyne.Siz
 	}
 	return fyne.NewSize(w, h)
 }
+
+// Layout stacks fixed objects leftward from the container right edge, one
+// theme.Padding() apart, at their MinSize width and gives the first object the
+// remaining width from the left.
 func (d *ExpandingFirstPaddedHBox) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	visibleObj := make([]fyne.CanvasObject, 0)
 	if len(objects) > 0 {
@@ -401,12 +487,14 @@ func (d *ExpandingFirstPaddedHBox) Layout(objects []fyne.CanvasObject, container
 	if len(visibleObj) > 0 {
 		o := visibleObj[0]
 
-		size := fyne.NewSize(pos.X /*-theme.Padding()*/, containerSize.Height)
+		size := fyne.NewSize(pos.X, containerSize.Height)
 		o.Resize(size)
 		o.Move(fyne.NewPos(0, 0))
 	}
 }
 
+// MinSize returns the sum of visible child widths plus one theme.Padding()
+// per gap and the tallest visible child height.
 func (d *ExpandingAllProportionallyPaddedHBox) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	visibleObj := make([]fyne.CanvasObject, 0)
 
@@ -429,6 +517,9 @@ func (d *ExpandingAllProportionallyPaddedHBox) MinSize(objects []fyne.CanvasObje
 	}
 	return fyne.NewSize(w, h)
 }
+
+// Layout distributes extra container width proportionally to each visible
+// object's MinSize width, one theme.Padding() apart, at container height.
 func (d *ExpandingAllProportionallyPaddedHBox) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	visibleObj := make([]fyne.CanvasObject, 0)
 
@@ -463,6 +554,8 @@ func (d *ExpandingAllProportionallyPaddedHBox) Layout(objects []fyne.CanvasObjec
 	}
 }
 
+// NewExpandingFirstVBox creates a fyne.Container with the given objects laid
+// out by ExpandingFirstUnpaddedVBox.
 func NewExpandingFirstVBox(objects ...fyne.CanvasObject) *fyne.Container {
 	a := container.New(&ExpandingFirstUnpaddedVBox{})
 	for i := range objects {
@@ -470,6 +563,9 @@ func NewExpandingFirstVBox(objects ...fyne.CanvasObject) *fyne.Container {
 	}
 	return a
 }
+
+// NewExpandingLastVBox creates a fyne.Container with the given objects laid
+// out by ExpandingLastUnpaddedVBox.
 func NewExpandingLastVBox(objects ...fyne.CanvasObject) *fyne.Container {
 	a := container.New(&ExpandingLastUnpaddedVBox{})
 	for i := range objects {
