@@ -188,24 +188,24 @@ func TestP15ExpandingFirstPaddedVBoxMinSize(t *testing.T) {
 	}
 }
 
-func TestP15ExpandingFirstPaddedVBoxPinsCurrentGeometry(t *testing.T) {
-	// Pins current behavior pending review: the bottom-most fixed object is
-	// seated one theme.Padding() BELOW the container bottom, and the expanding
-	// object touches the first fixed object with a zero gap.
+func TestP15ExpandingFirstPaddedVBoxGaps(t *testing.T) {
+	// Fixed children stack upward from the container bottom edge (last one
+	// flush), separated by one theme.Padding(); the expanding object keeps a
+	// padding gap to the first fixed object.
 	d := &ExpandingFirstPaddedVBox{}
 	a, b, c := eqObjs()
 	p := theme.Padding()
 
 	d.Layout([]fyne.CanvasObject{a, b, c}, fyne.NewSize(100, 100))
 
-	if c.Size() != (fyne.NewSize(100, 30)) || c.Position() != (fyne.NewPos(0, 70+p)) {
-		t.Errorf("bottom object = %v@%v, want 100x30@(0,%v) (current P overhang)", c.Size(), c.Position(), 70+p)
+	if c.Size() != (fyne.NewSize(100, 30)) || c.Position() != (fyne.NewPos(0, 70)) {
+		t.Errorf("bottom object = %v@%v, want 100x30@(0,70) (flush at bottom)", c.Size(), c.Position())
 	}
-	if b.Size() != (fyne.NewSize(100, 20)) || b.Position() != (fyne.NewPos(0, 50)) {
-		t.Errorf("middle object = %v@%v, want 100x20@(0,50)", b.Size(), b.Position())
+	if b.Size() != (fyne.NewSize(100, 20)) || b.Position() != (fyne.NewPos(0, 50-p)) {
+		t.Errorf("middle object = %v@%v, want 100x20@(0,%v)", b.Size(), b.Position(), 50-p)
 	}
-	if a.Size() != (fyne.NewSize(100, 50)) || a.Position() != (fyne.NewPos(0, 0)) {
-		t.Errorf("expanded first = %v@%v, want 100x50@(0,0) (zero gap to middle)", a.Size(), a.Position())
+	if a.Size() != (fyne.NewSize(100, 50-2*p)) || a.Position() != (fyne.NewPos(0, 0)) {
+		t.Errorf("expanded first = %v@%v, want 100x%v@(0,0) (gap to middle)", a.Size(), a.Position(), 50-2*p)
 	}
 }
 
@@ -300,9 +300,10 @@ func TestP15ExpandingFirstPaddedHBoxMinSize(t *testing.T) {
 	}
 }
 
-func TestP15ExpandingFirstPaddedHBoxPinsCurrentGeometry(t *testing.T) {
-	// Pins current behavior pending review: gaps are kept between consecutive
-	// fixed objects only; the expanding object touches the first fixed object.
+func TestP15ExpandingFirstPaddedHBoxGaps(t *testing.T) {
+	// Fixed children stack leftward from the container right edge (last one
+	// flush), separated by one theme.Padding(); the expanding object keeps a
+	// padding gap to the first fixed object.
 	d := &ExpandingFirstPaddedHBox{}
 	a, b, c := eqObjs()
 	p := theme.Padding()
@@ -315,8 +316,8 @@ func TestP15ExpandingFirstPaddedHBoxPinsCurrentGeometry(t *testing.T) {
 	if b.Size() != (fyne.NewSize(40, 50)) || b.Position() != (fyne.NewPos(10-p, 0)) {
 		t.Errorf("middle object = %v@%v, want 40x50@(%v,0)", b.Size(), b.Position(), 10-p)
 	}
-	if a.Size() != (fyne.NewSize(10-p, 50)) || a.Position() != (fyne.NewPos(0, 0)) {
-		t.Errorf("expanded first = %v@%v, want %vx50@(0,0) (zero gap to middle)", a.Size(), a.Position(), 10-p)
+	if a.Size() != (fyne.NewSize(10-2*p, 50)) || a.Position() != (fyne.NewPos(0, 0)) {
+		t.Errorf("expanded first = %v@%v, want %vx50@(0,0) (gap to middle)", a.Size(), a.Position(), 10-2*p)
 	}
 }
 
@@ -414,11 +415,25 @@ func TestP15ExpandingFirstPaddedVBoxHiddenMiddleSkipped(t *testing.T) {
 	if b.Size() != (fyne.NewSize(0, 0)) {
 		t.Errorf("hidden middle = %v, want untouched 0x0", b.Size())
 	}
-	if c.Size() != (fyne.NewSize(100, 30)) || c.Position() != (fyne.NewPos(0, 70+p)) {
-		t.Errorf("bottom object = %v@%v, want 100x30@(0,%v)", c.Size(), c.Position(), 70+p)
+	if c.Size() != (fyne.NewSize(100, 30)) || c.Position() != (fyne.NewPos(0, 70)) {
+		t.Errorf("bottom object = %v@%v, want 100x30@(0,70)", c.Size(), c.Position())
 	}
-	if a.Size() != (fyne.NewSize(100, 70+p)) {
-		t.Errorf("expanded first = %v, want 100x%v", a.Size(), 70+p)
+	if a.Size() != (fyne.NewSize(100, 70-p)) {
+		t.Errorf("expanded first = %v, want 100x%v", a.Size(), 70-p)
+	}
+}
+
+func TestP15ExpandingLastVBoxOverflowClampsZero(t *testing.T) {
+	// Oversized fixed children: the expansion slot clamps to zero height
+	// instead of going negative.
+	d := &ExpandingLastUnpaddedVBox{}
+	a, b, _ := eqObjs()
+
+	d.Layout([]fyne.CanvasObject{a, b}, fyne.NewSize(100, 5))
+
+	assertFiniteSize(t, "overflowing expansion", b.Size())
+	if b.Size() != (fyne.NewSize(100, 0)) || b.Position() != (fyne.NewPos(0, 10)) {
+		t.Errorf("expanded last = %v@%v, want 100x0@(0,10) (clamped)", b.Size(), b.Position())
 	}
 }
 

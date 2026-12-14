@@ -138,18 +138,16 @@ func TestP15EquallySpacedPaddedVBoxLayout(t *testing.T) {
 	}
 }
 
-func TestP15EquallySpacedPaddedVBoxTinyContainerNegative(t *testing.T) {
-	// Pins current behavior: with a container smaller than the total gaps the
-	// common height is negative — sizes are not clamped (pending decision).
+func TestP15EquallySpacedPaddedVBoxTinyContainerClampsZero(t *testing.T) {
+	// A container smaller than the total gaps clamps the common height to
+	// zero instead of going negative.
 	d := &EquallySpacedPaddedVBox{}
 	a, b, _ := eqObjs()
-	p := theme.Padding()
 
 	d.Layout([]fyne.CanvasObject{a, b}, fyne.NewSize(80, 0))
 
-	want := -p / 2
-	if a.Size().Height != want || b.Size().Height != want {
-		t.Errorf("heights = %v/%v, want %v/%v (current unclamped behavior)", a.Size().Height, b.Size().Height, want, want)
+	if a.Size().Height != 0 || b.Size().Height != 0 {
+		t.Errorf("heights = %v/%v, want 0/0 (clamped)", a.Size().Height, b.Size().Height)
 	}
 }
 

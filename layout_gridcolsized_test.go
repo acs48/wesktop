@@ -58,10 +58,9 @@ func TestP15GridWithSizedColumnsMismatchCollapses(t *testing.T) {
 	}
 }
 
-func TestP15GridWithSizedColumnsNegativeWeightsPinsCurrentBehavior(t *testing.T) {
-	// Pins current behavior pending the clamping decision: weights are not
-	// clamped, so a negative weight yields a negative column width while the
-	// positive sum keeps the layout finite.
+func TestP15GridWithSizedColumnsNegativeWeightsClampWidths(t *testing.T) {
+	// Negative weights yield negative proportional widths: sizes clamp to
+	// zero while positions keep the unclamped cumulative offsets.
 	d := &GridWithSizedColumns{Cols: 3, RelativeSizes: []float32{3, -1, 2}}
 	a := canvas.NewRectangle(color.NRGBA{R: 1})
 	b := canvas.NewRectangle(color.NRGBA{G: 1})
@@ -72,8 +71,8 @@ func TestP15GridWithSizedColumnsNegativeWeightsPinsCurrentBehavior(t *testing.T)
 	if a.Size().Width != 75 || a.Position().X != 0 {
 		t.Errorf("column 0 = %v@%v, want width 75@0", a.Size(), a.Position())
 	}
-	if b.Size().Width != -25 || b.Position().X != 75 {
-		t.Errorf("column 1 = %v@%v, want width -25@75 (current unclamped behavior)", b.Size(), b.Position())
+	if b.Size().Width != 0 || b.Position().X != 75 {
+		t.Errorf("column 1 = %v@%v, want clamped width 0@75", b.Size(), b.Position())
 	}
 	if c.Size().Width != 50 || c.Position().X != 50 {
 		t.Errorf("column 2 = %v@%v, want width 50@50", c.Size(), c.Position())

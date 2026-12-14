@@ -50,6 +50,19 @@ func TestP15ShadowedLayoutGeometry(t *testing.T) {
 	}
 }
 
+func TestP15ShadowedLayoutTinyContainerClampsZero(t *testing.T) {
+	d := &ShadowedLayout{}
+	shadow := canvas.NewRectangle(theme.ShadowColor())
+	content := canvas.NewRectangle(color.NRGBA{G: 1})
+
+	d.Layout([]fyne.CanvasObject{shadow, content}, fyne.NewSize(1, 1))
+
+	assertFiniteSize(t, "ShadowedLayout tiny", content.Size())
+	if content.Size() != (fyne.NewSize(0, 0)) || shadow.Size() != (fyne.NewSize(0, 0)) {
+		t.Errorf("1x1 container sizes = %v/%v, want both clamped 0x0", content.Size(), shadow.Size())
+	}
+}
+
 func TestP15ShadowedLayoutWrongCountCollapses(t *testing.T) {
 	d := &ShadowedLayout{}
 	a := canvas.NewRectangle(color.NRGBA{R: 1})
@@ -70,8 +83,8 @@ func TestP15ShadowedWidgetMinSize(t *testing.T) {
 	if got := w.MinSize(); got != (fyne.NewSize(40+theme.Padding(), 20+theme.Padding())) {
 		t.Errorf("ShadowedWidget.MinSize = %v, want content + one padding per dimension", got)
 	}
-	if len(w.mContainer.Objects) != 2 || w.mContainer.Objects[0] != fyne.CanvasObject(content) || w.mContainer.Objects[1] != fyne.CanvasObject(w.mBackground) {
-		t.Errorf("container children = %v, want [content shadowRect]", w.mContainer.Objects)
+	if len(w.mContainer.Objects) != 2 || w.mContainer.Objects[0] != fyne.CanvasObject(w.mBackground) || w.mContainer.Objects[1] != fyne.CanvasObject(content) {
+		t.Errorf("container children = %v, want [shadowRect content] per the ShadowedLayout convention", w.mContainer.Objects)
 	}
 }
 

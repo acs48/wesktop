@@ -72,6 +72,22 @@ func TestP15PaddedBoxWrongCountCollapses(t *testing.T) {
 	}
 }
 
+func TestP15PaddedBoxTinyContainerClampsZero(t *testing.T) {
+	d := &PaddedBox{}
+	a := canvas.NewRectangle(color.NRGBA{R: 1})
+	b := &fixedMinObject{Rectangle: canvas.NewRectangle(color.NRGBA{G: 1}), min: fyne.NewSize(10, 8)}
+
+	d.Layout([]fyne.CanvasObject{a, b}, fyne.NewSize(1, 1))
+
+	assertFiniteSize(t, "PaddedBox tiny", b.Size())
+	if b.Size() != (fyne.NewSize(0, 0)) {
+		t.Errorf("foreground in 1x1 container = %v, want clamped 0x0", b.Size())
+	}
+	if a.Size() != (fyne.NewSize(1, 1)) {
+		t.Errorf("background = %v, want 1x1 (container size as given)", a.Size())
+	}
+}
+
 func TestP15MaxMinBoxMinSize(t *testing.T) {
 	d := &MaxMinBox{}
 	a := &fixedMinObject{Rectangle: canvas.NewRectangle(color.NRGBA{R: 1}), min: fyne.NewSize(30, 20)}

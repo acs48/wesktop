@@ -145,22 +145,21 @@ func TestP15GiveUpHBoxSacrificesOnWidth(t *testing.T) {
 	}
 }
 
-func TestP15GiveUpHBoxPinsCurrentHeightThreshold(t *testing.T) {
-	// Pins CURRENT behavior pending the reviewed defect fix: the cross-axis
-	// (height) threshold only considers the FIRST object's MinSize height — a
-	// taller second object is squashed to the container height instead of
-	// triggering a give-up.
+func TestP15GiveUpHBoxSacrificesWhenTallerChildNoRoom(t *testing.T) {
+	// The cross-axis (height) threshold is the LARGER of both objects' MinSize
+	// heights: a taller second object in an insufficient container is
+	// sacrificed, not squashed.
 	d := &GiveUpLastExpandingUnpaddedHBox{}
 	a := &fixedMinObject{Rectangle: canvas.NewRectangle(color.NRGBA{R: 1}), min: fyne.NewSize(60, 20)}
 	b := &fixedMinObject{Rectangle: canvas.NewRectangle(color.NRGBA{G: 1}), min: fyne.NewSize(30, 40)}
 
 	d.Layout([]fyne.CanvasObject{a, b}, fyne.NewSize(100, 30))
 
-	if !b.Visible() {
-		t.Fatal("current threshold ignores the second object's height: expected no sacrifice")
+	if b.Visible() {
+		t.Fatal("height 30 < taller child's 40 MinSize must hide the second object")
 	}
-	if b.Size() != (fyne.NewSize(30, 30)) {
-		t.Errorf("second object = %v, want squashed 30x30 (below its 40 MinSize)", b.Size())
+	if a.Size() != (fyne.NewSize(100, 30)) {
+		t.Errorf("first object = %v, want 100x30 filling the container", a.Size())
 	}
 }
 
