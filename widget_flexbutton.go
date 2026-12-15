@@ -263,6 +263,12 @@ func NewFlexButton(text string, images []fyne.Resource, isTextAndIconLaidHorizon
 	return t
 }
 
+// tooltipIsDisposed implements tooltipSubject for the shared scheduler's
+// reap check.
+func (t *FlexButton) tooltipIsDisposed() bool { return t.disposed.Load() }
+
+var _ tooltipSubject = (*FlexButton)(nil)
+
 // showTooltip displays the popup tooltip just above p. It is dispatched by
 // the shared tooltipClock through fyne.Do, so it only ever runs on the UI
 // goroutine; never call it from another goroutine. If tooltipProbe is set
@@ -299,6 +305,12 @@ func (t *FlexButton) Dispose() {
 	if t.disposed.CompareAndSwap(false, true) {
 		logutil.Debug("flexbutton", "disposed (tooltip popup: %v, refresher: %v)", t.mPopUp != nil, t.refresher != nil)
 		tooltipClock.disarm(t)
+		if t.mTextLabel != nil {
+			t.mTextLabel.Dispose()
+		}
+		if t.mPupLbl != nil {
+			t.mPupLbl.Dispose()
+		}
 		if t.mPopUp != nil {
 			popup := t.mPopUp
 			fyne.Do(popup.Hide)
@@ -619,13 +631,6 @@ func (t *FlexButton) NewDataReader() bool {
 	tx := t.refresher.GetName()
 	t.mTextString = tx
 
-	if t.mPupLbl != nil {
-		if t.mDescriptionString == "" {
-			t.mPupLbl.mText.Text = tx
-			t.mPupLbl.Refresh()
-		}
-	}
-
 	if t.mTextLabel != nil {
 		if t.mTextLabel.fullText != tx {
 			t.mTextLabel.SetText(tx)
@@ -666,9 +671,10 @@ func (t *FlexButton) NewDataReader() bool {
 			description = t.mTextString
 		}
 
-		t.mPupLbl.mText.Text = description
-		t.mPupLbl.Refresh()
-
+		// SetText keeps fullText — the renderer's source of truth since the
+		// Refresh→Layout restructure — in sync; a direct mText.Text write
+		// would be reverted by the next layout pass.
+		t.mPupLbl.SetText(description)
 	}
 
 	mb := t.refresher.IsDisabled()

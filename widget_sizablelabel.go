@@ -9,25 +9,51 @@ package wesktop
 import (
 	"image/color"
 	"strings"
+	"sync/atomic"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/acs48/logutil"
 )
 
-const minCompressedWidth = float32(100)
+const (
+	// minCompressedWidth is the MinSize width floor of a compressible label.
+	minCompressedWidth = float32(100)
+	// popupTextHeight is the fixed widget height of the full-text popup label.
+	popupTextHeight = float32(20)
+)
 
-// SizableLabel is a Fyne compatible widget. It is to all extents a simple label. The only difference
-// with the built-in widget.Label is that the SizableLabel is configured by the CanvasObject size instead
-// of the font size. This comes useful when you need to ensure certain proportions between your GUI components
-// although readability of your text is at your risk.
+// SizableLabel is a Fyne-compatible label whose font size is derived from the
+// widget HEIGHT instead of being set directly: you pass a target vertical
+// size and the widget iteratively finds the font size whose rendered text
+// block fits that height. UI blocks and text then align by construction —
+// a row of blocks and labels sharing one height value lines up without
+// trial-and-error on font sizes. Readability at small heights is at your
+// risk; that is the trade this widget makes.
+//
+// Sizing contract:
+//   - MinSize height is always exactly the configured vertical size. Width
+//     is the measured text width plus 2x theme padding (4x when padded), or
+//     a fixed 100 px floor when the label is compressible.
+//   - Multi-line text (explicit \n) is fitted as a block: the configured
+//     height is shared by its lines. There is no automatic word wrapping,
+//     and width fitting/truncation is measured per single rendered line.
+//   - When canCompress is true the display text is truncated with "..." to
+//     the widget's current width. Hovering a truncated label arms the shared
+//     wesktop tooltip dwell (tooltipDelay, same pattern as FlexButton); when
+//     it expires, the full text pops up — captured at show time, in the
+//     label's current style — above the pointer on the label's canvas.
+//
+// All methods other than Dispose must run on the UI goroutine (standard
+// Fyne widget contract). Dispose is idempotent and safe from any goroutine.
 type SizableLabel struct {
 	widget.BaseWidget
 	mText       *canvas.Text
 	mBackground *canvas.Rectangle
-	//mContainer  *fyne.Container
 
 	mSize            float32
 	mTextColor       color.Color
@@ -35,13 +61,19 @@ type SizableLabel struct {
 	isPadded         bool
 	canCompress      bool
 	fullText         string
-	mTooltip         string
 	mTextStyle       fyne.TextStyle
 
-	// Tooltip popup fields
+	// mCanvas is the canvas for the full-text popup tooltip; may be nil, in
+	// which case a compressible label still truncates but never pops up.
 	mCanvas fyne.Canvas
-	mPopUp  *widget.PopUp
-	mPupLbl *SizableLabel
+
+	mPopUp  *widget.PopUp // lazily built on the first full-text popup show
+	mPupLbl *SizableLabel // popup content, refreshed with current text/style at each show
+
+	disposed        atomic.Bool // set by Dispose; see Dispose
+	warnedBadHeight atomic.Bool // warn-once guard for a non-positive height
+
+	tooltipProbe atomic.Pointer[chan struct{}] // test-only sync hook, see showTooltip
 }
 
 // sizableLabelRenderer is the custom renderer for SizableLabel
@@ -50,17 +82,28 @@ type sizableLabelRenderer struct {
 	objects []fyne.CanvasObject
 }
 
-// NewSizableLabel creates a new SizableLabel widget
-// text: the text to display
-// verticalSize: the target vertical size in pixels
-// padded: if true, adds padding around the text
-// alignCenter: if true, text is centered, otherwise left-aligned
-// textColor: color of the text
-// backgroundColor: color of the background (use color.Transparent for no background)
-// canCompress: if true, text will be truncated to fit the available width
-// textStyle: the text style (bold, italic, monospace, underline)
-// mCanvas: the canvas where the popup will be shown (required for popup tooltip, can be nil)
+// NewSizableLabel creates a new SizableLabel.
+//
+// text: the text to display; \n starts a new line (no automatic wrapping).
+// verticalSize: the widget height in pixels; the font size is derived so the
+// rendered text block fits it (per line, for multi-line text). MinSize
+// height is always this value; a non-positive value keeps the font size unset
+// (nothing renders) and logs a warn-once.
+// padded: if true, reserves 2x theme padding inside the widget and 4x in MinSize.
+// alignCenter: if true, text is centered, otherwise left-aligned.
+// textColor: color of the text.
+// backgroundColor: color of the background rectangle; pass color.Transparent
+// exactly for no background (the rectangle is then hidden).
+// canCompress: if true, the display text is truncated with "..." to fit the
+// widget's current width and a hover popup offers the full text.
+// textStyle: the text style (bold, italic, monospace, underline).
+// mCanvas: canvas used for the full-text hover popup (required only for the
+// popup; can be nil).
 func NewSizableLabel(text string, verticalSize float32, padded bool, alignCenter bool, textColor color.Color, backgroundColor color.Color, canCompress bool, textStyle fyne.TextStyle, mCanvas fyne.Canvas) *SizableLabel {
+	if canCompress && mCanvas == nil {
+		logutil.Debug("sizablelabel", "canCompress without a canvas: truncation works, full-text tooltip is unavailable")
+	}
+
 	t := &SizableLabel{
 		mText:            canvas.NewText(text, textColor),
 		mBackground:      canvas.NewRectangle(backgroundColor),
@@ -79,39 +122,60 @@ func NewSizableLabel(text string, verticalSize float32, padded bool, alignCenter
 		t.mBackground.Hide()
 	}
 
-	textSize := verticalSize
-	if padded {
-		textSize -= theme.Padding() * 2.
-	}
-
-	// Calculate the font size that fits the vertical size
-	t.calculateFontSize(textSize)
-
-	t.mText.TextStyle = textStyle
 	if alignCenter {
 		t.mText.Alignment = fyne.TextAlignCenter
 	} else {
 		t.mText.Alignment = fyne.TextAlignLeading
 	}
-	t.mText.Refresh()
 
-	// Setup popup tooltip infrastructure
-	if mCanvas != nil && canCompress && text != "" {
-		t.mPupLbl = NewSizableLabel(text, 20., false, false, theme.Color(theme.ColorNameForeground), color.Transparent, false, textStyle, mCanvas)
-		t.mPopUp = widget.NewPopUp(t.mPupLbl, mCanvas)
-	}
+	t.calculateFontSize(t.targetTextHeight(verticalSize))
 
 	t.Refresh()
 
 	return t
 }
 
-// calculateFontSize uses linear interpolation to find the font size that produces
-// text with the desired height
+// targetTextHeight converts a widget height into the height the text block
+// itself may use, accounting for the padding the widget reserves around it.
+func (t *SizableLabel) targetTextHeight(size float32) float32 {
+	if t.isPadded {
+		return size - theme.Padding()*2.
+	}
+	return size
+}
+
+// refit re-derives the font size for the current full text, style and
+// configured height. Callers must Refresh afterwards.
+func (t *SizableLabel) refit() {
+	t.calculateFontSize(t.targetTextHeight(t.mSize))
+}
+
+// calculateFontSize iteratively finds the font size whose rendered block for
+// the current text fits textSize: a multi-line block shares textSize over its
+// lines (fyne.MeasureText reports one line's height, which is what the loop
+// brackets against the per-line target).
+//
+// Degenerate inputs are guarded: a non-positive textSize keeps the current
+// font size and logs warn-once per label; empty text takes the target size
+// directly, since measuring empty strings degenerates the interpolation.
 func (t *SizableLabel) calculateFontSize(textSize float32) {
-	fontSz1 := textSize / 2.
-	fontSz2 := textSize * 2.
-	fontSz3 := textSize
+	if textSize <= 0 {
+		if t.warnedBadHeight.CompareAndSwap(false, true) {
+			logutil.Warn("sizablelabel", "non-positive text height %.2f: keeping font size %.2f unchanged", textSize, t.mText.TextSize)
+		}
+		return
+	}
+	if t.fullText == "" {
+		t.mText.TextSize = textSize
+		return
+	}
+
+	lines := float32(strings.Count(t.fullText, "\n") + 1)
+	lineTarget := textSize / lines
+
+	fontSz1 := lineTarget / 2.
+	fontSz2 := lineTarget * 2.
+	fontSz3 := lineTarget
 
 	for i := 0; i < 20; i++ {
 		txtSz1 := fyne.MeasureText(t.fullText, fontSz1, t.mTextStyle)
@@ -119,13 +183,16 @@ func (t *SizableLabel) calculateFontSize(textSize float32) {
 		h1 := txtSz1.Height
 		h2 := txtSz2.Height
 
-		r3 := (textSize - h2) / (h1 - h2)
+		if h1 == h2 {
+			break // measurement flat: interpolation would divide by zero
+		}
+
+		r3 := (lineTarget - h2) / (h1 - h2)
 		fontSz3 = fontSz1 + r3*(fontSz2-fontSz1)
-		txtSz3 := fyne.MeasureText(t.fullText, fontSz3, t.mTextStyle)
-		h3 := txtSz3.Height
-		if h3 > textSize {
+		h3 := fyne.MeasureText(t.fullText, fontSz3, t.mTextStyle).Height
+		if h3 > lineTarget {
 			fontSz2 = fontSz3
-		} else if h3 < textSize {
+		} else if h3 < lineTarget {
 			fontSz1 = fontSz3
 		} else {
 			break
@@ -135,7 +202,8 @@ func (t *SizableLabel) calculateFontSize(textSize float32) {
 	t.mText.TextSize = fontSz1
 }
 
-// truncateText truncates text with "..." to fit within the available width
+// truncateText truncates text with "..." to fit within the available width,
+// cutting only at rune boundaries so multi-byte text never splits.
 func (t *SizableLabel) truncateText(text string, availableWidth float32) string {
 	if availableWidth <= 0 {
 		return ""
@@ -155,13 +223,15 @@ func (t *SizableLabel) truncateText(text string, availableWidth float32) string 
 		return ""
 	}
 
-	// Binary search for the maximum length that fits
-	left, right := 0, len(text)
+	// Binary search over rune prefixes for the longest one that fits with
+	// the ellipsis appended.
+	runes := []rune(text)
+	left, right := 0, len(runes)
 	result := ""
 
 	for left <= right {
 		mid := (left + right) / 2
-		testText := text[:mid] + ellipsis
+		testText := string(runes[:mid]) + ellipsis
 		testWidth := fyne.MeasureText(testText, t.mText.TextSize, t.mText.TextStyle).Width
 
 		if testWidth <= availableWidth {
@@ -175,6 +245,21 @@ func (t *SizableLabel) truncateText(text string, availableWidth float32) string 
 	return result
 }
 
+// displayText returns the text to show for the given available width: the
+// full text, or its rune-safe truncation when the label is compressible.
+func (t *SizableLabel) displayText(availableWidth float32) string {
+	if t.canCompress && t.fullText != "" {
+		return t.truncateText(t.fullText, availableWidth)
+	}
+	return t.fullText
+}
+
+// isTruncated reports whether the currently displayed text is shorter than
+// the full text (including the fully-collapsed-to-nothing case).
+func (t *SizableLabel) isTruncated() bool {
+	return t.canCompress && t.mText.Text != t.fullText
+}
+
 // CreateRenderer returns a new renderer for the widget
 func (t *SizableLabel) CreateRenderer() fyne.WidgetRenderer {
 	return &sizableLabelRenderer{
@@ -185,35 +270,25 @@ func (t *SizableLabel) CreateRenderer() fyne.WidgetRenderer {
 
 // Layout is called when the widget size changes
 func (r *sizableLabelRenderer) Layout(size fyne.Size) {
-	//r.widget.mContainer.Resize(size)
-	r.widget.mText.Text = r.widget.fullText
-	r.widget.mText.Refresh()
-
-	// Update background size
-	if r.widget.mBackground.Visible() {
-		r.widget.mBackground.Move(fyne.NewPos(0., 0.))
-		r.widget.mBackground.Resize(size)
-	}
+	w := r.widget
 
 	padding := float32(0)
-	if r.widget.isPadded {
+	if w.isPadded {
 		padding = theme.Padding() * 2
 	}
 	availableWidth := size.Width - padding
-	textSize := r.widget.mText.MinSize()
 
-	r.widget.mText.Move(fyne.NewPos(padding/2., (size.Height-textSize.Height)/2.))
-	r.widget.mText.Resize(fyne.NewSize(availableWidth, textSize.Height))
+	w.mText.Text = w.displayText(availableWidth)
 
-	// Handle text truncation if enabled
-	if r.widget.canCompress && r.widget.fullText != "" {
-		truncated := r.widget.truncateText(r.widget.fullText, availableWidth)
-		if truncated != r.widget.mText.Text {
-			r.widget.mText.Text = truncated
-			r.widget.mText.Refresh()
-		}
+	if w.mBackground.Visible() {
+		w.mBackground.Move(fyne.NewPos(0., 0.))
+		w.mBackground.Resize(size)
 	}
 
+	textSize := w.mText.MinSize()
+	w.mText.Move(fyne.NewPos(padding/2., (size.Height-textSize.Height)/2.))
+	w.mText.Resize(fyne.NewSize(availableWidth, textSize.Height))
+	w.mText.Refresh()
 }
 
 // MinSize returns the minimum size of the widget
@@ -234,36 +309,48 @@ func (r *sizableLabelRenderer) Objects() []fyne.CanvasObject {
 	return r.objects
 }
 
-// Refresh refreshes the renderer
+// Refresh re-applies the label's colors and style to the canvas objects and
+// re-runs Layout at the current size. It is called by BaseWidget.Refresh;
+// SizableLabel deliberately does not override Refresh so the standard
+// widget→renderer chain stays intact.
 func (r *sizableLabelRenderer) Refresh() {
-	r.widget.Refresh()
+	w := r.widget
+	w.mText.Color = w.mTextColor
+	w.mText.TextStyle = w.mTextStyle
+	w.mBackground.FillColor = w.mBackgroundColor
+	if w.mBackgroundColor == color.Transparent {
+		w.mBackground.Hide()
+	} else {
+		w.mBackground.Show()
+	}
+	w.mBackground.Refresh()
+	r.Layout(w.Size())
 }
 
 // Destroy is called when the widget is destroyed
 func (r *sizableLabelRenderer) Destroy() {
-	// Cleanup if needed
 }
 
-// SetText changes the text of the label
+// SetText replaces the displayed text and re-truncates at the current width.
+// The font is re-fitted only when the fit could change: a new line count (the
+// height is split across \n lines) or text replacing the empty placeholder —
+// single-line fitting is content-independent, so re-running the measurement
+// loop per rename would be pure waste on data-driven paths.
 func (t *SizableLabel) SetText(text string) {
+	refitNeeded := strings.Count(t.fullText, "\n") != strings.Count(text, "\n") ||
+		(t.fullText == "" && text != "")
 	t.fullText = text
-	if t.canCompress {
-		t.mText.Text = t.truncateText(t.fullText, t.Size().Width)
-	} else {
-		t.mText.Text = t.fullText
+	if refitNeeded {
+		t.refit()
 	}
 	t.Refresh()
 }
 
 // SetTextSize updates the target vertical size and recalculates the font size
+// with the same padding accounting the constructor applies.
 func (t *SizableLabel) SetTextSize(size float32) {
 	t.mSize = size
-	t.calculateFontSize(size)
-	if t.canCompress {
-		t.mText.Text = t.truncateText(t.fullText, t.Size().Width)
-	} else {
-		t.mText.Text = t.fullText
-	}
+	t.refit()
 	t.Refresh()
 }
 
@@ -277,16 +364,11 @@ func (t *SizableLabel) GetText() string {
 	return t.fullText
 }
 
-// SetStyle updates the text style (bold, italic, monospace, underline)
+// SetStyle updates the text style (bold, italic, monospace, underline) and
+// re-fits the font to the configured height.
 func (t *SizableLabel) SetStyle(style fyne.TextStyle) {
 	t.mTextStyle = style
-	t.mText.TextStyle = style
-	t.calculateFontSize(t.mSize)
-	if t.canCompress {
-		t.mText.Text = t.truncateText(t.fullText, t.Size().Width)
-	} else {
-		t.mText.Text = t.fullText
-	}
+	t.refit()
 	t.Refresh()
 }
 
@@ -295,7 +377,10 @@ func (t *SizableLabel) GetStyle() fyne.TextStyle {
 	return t.mTextStyle
 }
 
-// MinSize returns the minimum size required by this widget
+// MinSize returns the minimum size required by this widget: height is always
+// the configured vertical size; width is the measured text width plus 2x
+// theme padding (4x when padded), or the minCompressedWidth floor when the
+// label is compressible.
 func (t *SizableLabel) MinSize() fyne.Size {
 	if t.canCompress {
 		return fyne.NewSize(minCompressedWidth, t.mSize)
@@ -311,47 +396,126 @@ func (t *SizableLabel) MinSize() fyne.Size {
 	return fyne.NewSize(wSz, t.mSize)
 }
 
-// Refresh refreshes the widget
-func (t *SizableLabel) Refresh() {
-	t.mText.Color = t.mTextColor
-	t.mText.Refresh()
-
-	t.mBackground.FillColor = t.mBackgroundColor
-	if t.mBackgroundColor == color.Transparent {
-		t.mBackground.Hide()
-	} else {
-		t.mBackground.Show()
-	}
-	t.mBackground.Refresh()
-}
-
-// SetTooltip sets a custom tooltip for the widget
+// SetTooltip is a no-op retained for API compatibility: a compressible label
+// on a canvas already pops up its full text after the standard wesktop
+// tooltip dwell when its display text is truncated. Custom tooltip strings
+// were never displayed (the stored value was never read).
+//
+// Deprecated: no-op. The full-text hover popup is automatic.
 func (t *SizableLabel) SetTooltip(tooltip string) {
-	t.mTooltip = tooltip
 }
 
+// Dispose releases the resources held by the SizableLabel: it cancels any
+// armed tooltip countdown and removes the full-text popup from the overlay
+// stack. It is safe to call multiple times, safe to call from any goroutine,
+// and safe to call on a label that never built tooltip infrastructure.
+//
+// Fyne v2.7 has no automatic-dispose hook; a compressible label holding an
+// armed countdown is reaped by the shared tooltipScheduler once disposed.
+// Owners of detached label trees (Ribbon and MiniWidget dispose theirs via
+// disposeTree; application code that detaches widgets manually should call
+// Dispose).
+func (t *SizableLabel) Dispose() {
+	if t == nil || !t.disposed.CompareAndSwap(false, true) {
+		return
+	}
+	logutil.Debug("sizablelabel", "disposed (tooltip popup: %v)", t.mPopUp != nil)
+	tooltipClock.disarm(t)
+	if t.mPupLbl != nil {
+		t.mPupLbl.Dispose() // owned popup content; cannot own a popup itself
+	}
+	if t.mPopUp != nil {
+		popup := t.mPopUp
+		fyne.Do(popup.Hide)
+	}
+}
+
+// tooltipIsDisposed implements tooltipSubject for the shared scheduler's
+// reap check.
+func (t *SizableLabel) tooltipIsDisposed() bool { return t.disposed.Load() }
+
+var _ tooltipSubject = (*SizableLabel)(nil)
 var _ desktop.Hoverable = (*SizableLabel)(nil)
 
-// MouseIn is called when mouse enters the widget - shows popup if text is truncated
+// MouseIn is called when the mouse enters the widget: it arms the shared
+// tooltip countdown when the display text is truncated.
 func (t *SizableLabel) MouseIn(e *desktop.MouseEvent) {
-	if t.mPopUp != nil && t.canCompress {
-		if t.mText.Text != t.fullText && strings.HasSuffix(t.mText.Text, "...") {
-			// ShowAtPosition takes canvas coordinates; e.Position is relative
-			// to this widget.
-			nPos := fyne.NewPos(e.AbsolutePosition.X, e.AbsolutePosition.Y)
-			nPos.Y -= t.mPopUp.MinSize().Height
-			t.mPopUp.ShowAtPosition(nPos)
-		}
+	t.armTooltip(e.Position)
+}
+
+// MouseMoved re-arms the countdown at the newest pointer position, mirroring
+// FlexButton: the popup fires after the pointer rests on the label for
+// tooltipDelay.
+func (t *SizableLabel) MouseMoved(e *desktop.MouseEvent) {
+	t.armTooltip(e.Position)
+}
+
+// armTooltip (re)starts the full-text popup countdown for a truncated,
+// compressible label on a canvas. No-op otherwise, while the popup is
+// already shown, or after Dispose.
+func (t *SizableLabel) armTooltip(pos fyne.Position) {
+	if t.disposed.Load() || !t.canCompress || t.mCanvas == nil {
+		return
+	}
+	if t.mPopUp != nil && t.mPopUp.Visible() {
+		return
+	}
+	if !t.isTruncated() {
+		return
+	}
+	tooltipClock.arm(t, pos)
+}
+
+// MouseOut cancels a pending countdown and hides the popup if shown.
+func (t *SizableLabel) MouseOut() {
+	tooltipClock.disarm(t)
+	if t.mPopUp != nil && t.mPopUp.Visible() {
+		t.mPopUp.Hide()
+		logutil.Debug("sizablelabel", "full-text popup hidden on mouse-out")
 	}
 }
 
-// MouseMoved implements desktop.Hoverable. The hover popup state is fully
-// decided on MouseIn/MouseOut; nothing to track while moving.
-func (t *SizableLabel) MouseMoved(*desktop.MouseEvent) {}
+// showTooltip pops up the label's full text just above p (widget-relative).
+// It is dispatched by the shared tooltipClock through fyne.Do, so it only
+// ever runs on the UI goroutine; never call it from another goroutine. The
+// popup is built lazily and its content is refreshed from the label's
+// CURRENT text and style at every show, so it can never display stale data.
+// If tooltipProbe is set (tests only) a token is sent non-blockingly after
+// the popup is shown, mirroring FlexButton.
+func (t *SizableLabel) showTooltip(p fyne.Position) {
+	if t.disposed.Load() || t.mCanvas == nil || !t.canCompress {
+		return
+	}
+	if !t.isTruncated() {
+		return // text stopped being truncated after the countdown armed
+	}
 
-// MouseOut is called when mouse leaves the widget - hides tooltip popup
-func (t *SizableLabel) MouseOut() {
-	if t.mPopUp != nil {
+	if t.mPopUp == nil {
+		t.mPupLbl = NewSizableLabel(t.fullText, popupTextHeight, false, false,
+			theme.Color(theme.ColorNameForeground), color.Transparent, false, t.mTextStyle, t.mCanvas)
+		t.mPopUp = widget.NewPopUp(t.mPupLbl, t.mCanvas)
 		t.mPopUp.Hide()
+	} else {
+		if t.mPupLbl.GetStyle() != t.mTextStyle {
+			t.mPupLbl.SetStyle(t.mTextStyle)
+		}
+		t.mPupLbl.SetText(t.fullText) // refits only on line-count change (SetText gate)
+	}
+
+	abs := fyne.CurrentApp().Driver().AbsolutePositionForObject(t).Add(p)
+	nPos := fyne.NewPos(abs.X, abs.Y-t.mPopUp.MinSize().Height)
+	if nPos.X < 0 {
+		nPos.X = 0
+	}
+	if nPos.Y < 0 {
+		nPos.Y = 0
+	}
+	t.mPopUp.ShowAtPosition(nPos)
+	logutil.Debug("sizablelabel", "full-text popup shown for %q", t.fullText)
+	if probe := t.tooltipProbe.Load(); probe != nil {
+		select {
+		case *probe <- struct{}{}:
+		default:
+		}
 	}
 }

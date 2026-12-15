@@ -405,8 +405,9 @@ func (t *MiniWidget) Dispose() {
 	if t == nil || !t.disposed.CompareAndSwap(false, true) {
 		return
 	}
-	logutil.Debug("miniwidget", "disposed (header buttons + external content: %v)", t.externalContent != nil)
+	logutil.Debug("miniwidget", "disposed (header buttons + header label + external content: %v)", t.externalContent != nil)
 	t.StopListening()
+	t.headerLabel.Dispose()
 	t.minimizeBtn.Dispose()
 	t.closeBtn.Dispose()
 	t.moveUpBtn.Dispose()
@@ -486,8 +487,11 @@ func (t *MiniWidget) NewDataReader() bool {
 	t.minimized = t.refresher.IsMinimized()
 
 	name := t.refresher.GetName()
-	if t.headerLabel.mText.Text != name {
-		t.headerLabel.mText.Text = name
+	if t.headerLabel.GetText() != name {
+		// SetText keeps fullText — the renderer's source of truth since the
+		// SizableLabel Refresh→Layout restructure — in sync; the display text
+		// may be truncated, so never compare or write mText.Text here.
+		t.headerLabel.SetText(name)
 	}
 
 	t.Refresh()

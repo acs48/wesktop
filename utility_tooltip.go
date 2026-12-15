@@ -15,11 +15,26 @@ import (
 	"github.com/acs48/logutil"
 )
 
-// tooltipDelay is the hover dwell before a FlexButton popup tooltip is shown.
-// It is a package variable so tests can shorten timing.
+// tooltipDelay is the hover dwell before a wesktop tooltip popup is shown
+// (FlexButton descriptions and SizableLabel full-text popups). It is a
+// package variable so tests can shorten timing.
 var tooltipDelay = 2 * time.Second
 
-// tooltipEntry is one armed tooltip countdown for a single button.
+// tooltipSubject is a widget that can hold an armed tooltip countdown: the
+// scheduler reaps it once disposed and dispatches showTooltip on the UI
+// goroutine when the countdown expires. Implemented by FlexButton and
+// SizableLabel.
+type tooltipSubject interface {
+	tooltipIsDisposed() bool
+	// showTooltip displays the widget's tooltip popup; pos is the armed
+	// mouse position RELATIVE TO THE WIDGET (as in desktop.MouseEvent).
+	// Converting it and placing the popup is the subject's own choice —
+	// FlexButton anchors via ShowAtRelativePosition, SizableLabel converts
+	// to absolute coordinates and clamps to the canvas origin.
+	showTooltip(pos fyne.Position)
+}
+
+// tooltipEntry is one armed tooltip countdown for a single widget.
 type tooltipEntry struct {
 	due time.Time
 	pos fyne.Position
@@ -27,8 +42,8 @@ type tooltipEntry struct {
 
 // tooltipFire is a due entry captured for dispatch outside the scheduler lock.
 type tooltipFire struct {
-	btn *FlexButton
-	pos fyne.Position
+	subj tooltipSubject
+	pos  fyne.Position
 }
 
 // tooltipScheduler is the package-level, lazily started tooltip timer. It
@@ -40,9 +55,9 @@ type tooltipFire struct {
 // self-cleaning listener registry, pointed at time instead of data):
 //   - arm and disarm are safe from any goroutine, including from inside a
 //     show callback.
-//   - Arming the same button again keeps only the most recent due/pos
-//     (one entry per button, latest mouse position wins).
-//   - Entries whose button has been Disposed are reaped mark-then-sweep
+//   - Arming the same subject again keeps only the most recent due/pos
+//     (one entry per widget, latest mouse position wins).
+//   - Entries whose subject has been Disposed are reaped mark-then-sweep
 //     style on the next pass; the entry set is never replaced wholesale.
 //   - The worker goroutine starts lazily on the first arm and exits by
 //     itself once the entry set empties.
@@ -53,24 +68,24 @@ type tooltipFire struct {
 // goroutine race with MouseMoved.
 type tooltipScheduler struct {
 	mu      sync.Mutex
-	entries map[*FlexButton]tooltipEntry
+	entries map[tooltipSubject]tooltipEntry
 	wake    chan struct{}
 	running bool
 }
 
 var tooltipClock = &tooltipScheduler{
-	entries: make(map[*FlexButton]tooltipEntry),
+	entries: make(map[tooltipSubject]tooltipEntry),
 	wake:    make(chan struct{}, 1),
 }
 
-// arm (re)starts the tooltip countdown for btn, anchored at pos.
-func (s *tooltipScheduler) arm(btn *FlexButton, pos fyne.Position) {
-	if btn == nil {
+// arm (re)starts the tooltip countdown for subj, anchored at pos.
+func (s *tooltipScheduler) arm(subj tooltipSubject, pos fyne.Position) {
+	if subj == nil {
 		return
 	}
 	s.mu.Lock()
 	wasEmpty := len(s.entries) == 0
-	s.entries[btn] = tooltipEntry{due: time.Now().Add(tooltipDelay), pos: pos}
+	s.entries[subj] = tooltipEntry{due: time.Now().Add(tooltipDelay), pos: pos}
 	start := !s.running
 	s.running = true
 	s.mu.Unlock()
@@ -88,15 +103,15 @@ func (s *tooltipScheduler) arm(btn *FlexButton, pos fyne.Position) {
 	}
 }
 
-// disarm cancels the tooltip countdown for btn. It is a no-op for buttons
+// disarm cancels the tooltip countdown for subj. It is a no-op for widgets
 // without an armed countdown.
-func (s *tooltipScheduler) disarm(btn *FlexButton) {
-	if btn == nil {
+func (s *tooltipScheduler) disarm(subj tooltipSubject) {
+	if subj == nil {
 		return
 	}
 	s.mu.Lock()
-	_, wasArmed := s.entries[btn]
-	delete(s.entries, btn)
+	_, wasArmed := s.entries[subj]
+	delete(s.entries, subj)
 	s.mu.Unlock()
 
 	if wasArmed {
@@ -124,15 +139,15 @@ func (s *tooltipScheduler) run() {
 
 		s.mu.Lock()
 		now := time.Now()
-		for btn, e := range s.entries {
-			if btn.disposed.Load() {
-				delete(s.entries, btn) // reap disposed while armed
-				logutil.Debug("tooltip", "reaped countdown of disposed button")
+		for subj, e := range s.entries {
+			if subj.tooltipIsDisposed() {
+				delete(s.entries, subj) // reap disposed while armed
+				logutil.Debug("tooltip", "reaped countdown of disposed widget")
 				continue
 			}
 			if !e.due.After(now) {
-				fires = append(fires, tooltipFire{btn: btn, pos: e.pos})
-				delete(s.entries, btn)
+				fires = append(fires, tooltipFire{subj: subj, pos: e.pos})
+				delete(s.entries, subj)
 				continue
 			}
 			if next.IsZero() || e.due.Before(next) {
@@ -149,9 +164,9 @@ func (s *tooltipScheduler) run() {
 			logutil.Debug("tooltip", "dispatching %d due tooltip(s) to the UI thread", len(fires))
 		}
 		for _, f := range fires {
-			btn, pos := f.btn, f.pos
+			subj, pos := f.subj, f.pos
 			fyne.Do(func() {
-				btn.showTooltip(pos)
+				subj.showTooltip(pos)
 			})
 		}
 
