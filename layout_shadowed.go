@@ -84,13 +84,15 @@ type ShadowedWidget struct {
 // the layout renders the content on top at the origin with the shadow peeking
 // out to the bottom-right).
 func NewShadowedWidget(obj fyne.CanvasObject) *ShadowedWidget {
+	background := canvas.NewRectangle(theme.ShadowColor())
 	rv := &ShadowedWidget{
 		mCanvasObj:  obj,
-		mBackground: canvas.NewRectangle(theme.ShadowColor()),
-		mContainer:  container.New(&ShadowedLayout{}),
+		mBackground: background,
+		// Both children must be installed in one container.New call: the
+		// per-Add layout passes of two separate Add calls would run
+		// ShadowedLayout with a single object and trip its misuse guard.
+		mContainer: container.New(&ShadowedLayout{}, background, obj),
 	}
-	rv.mContainer.Add(rv.mBackground)
-	rv.mContainer.Add(rv.mCanvasObj)
 	return rv
 }
 
