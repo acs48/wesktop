@@ -9,6 +9,7 @@ package wesktop
 import (
 	"image/color"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"fyne.io/fyne/v2"
@@ -70,16 +71,48 @@ type SizableLabel struct {
 	mPopUp  *widget.PopUp // lazily built on the first full-text popup show
 	mPupLbl *SizableLabel // popup content, refreshed with current text/style at each show
 
+	// popupMu coordinates the lazily built popup between UI-side
+	// showTooltip and an off-thread Dispose: without it, a Dispose racing
+	// the first show could read the fields before they are set and leave
+	// the popup shown with nobody left to hide it (a stuck overlay keeping
+	// the dead label alive).
+	popupMu sync.Mutex
+
 	disposed        atomic.Bool // set by Dispose; see Dispose
 	warnedBadHeight atomic.Bool // warn-once guard for a non-positive height
 
 	tooltipProbe atomic.Pointer[chan struct{}] // test-only sync hook, see showTooltip
+
+	// truncCache memoizes the last truncation: Layout runs displayText on
+	// every layout pass and the result only changes when the text, font,
+	// style, theme or available width change. UI-goroutine-only field
+	// (read and written exclusively from Layout/displayText).
+	truncCache truncMemo
+}
+
+// truncMemo is a single-entry cache for truncateText results. The theme
+// identity is part of the key: a runtime theme change clears Fyne's font
+// metrics while text/size/style/width can all stay identical, and the theme
+// apply path re-runs Layout at the same size — without this dimension the
+// stale truncation would render with the new font.
+type truncMemo struct {
+	text  string
+	width float32
+	size  float32
+	style fyne.TextStyle
+	theme fyne.Theme
+	out   string
+	valid bool
 }
 
 // sizableLabelRenderer is the custom renderer for SizableLabel
 type sizableLabelRenderer struct {
 	widget  *SizableLabel
 	objects []fyne.CanvasObject
+	// paintedTextSize is the fitted size last synced through a full
+	// Refresh: SetTextSize/SetStyle write mText.TextSize before calling
+	// Refresh, so the repaint gate needs this snapshot to notice.
+	paintedTextSize float32
 }
 
 // NewSizableLabel creates a new SizableLabel.
@@ -155,6 +188,10 @@ func (t *SizableLabel) refit() {
 // lines (fyne.MeasureText reports one line's height, which is what the loop
 // brackets against the per-line target).
 //
+// The loop is a secant search that carries the two bracketing samples forward
+// between iterations, so each pass costs one MeasureText (down from the three
+// the previous re-measured-everything form paid per iteration).
+//
 // Degenerate inputs are guarded: a non-positive textSize keeps the current
 // font size and logs warn-once per label; empty text takes the target size
 // directly, since measuring empty strings degenerates the interpolation.
@@ -173,33 +210,31 @@ func (t *SizableLabel) calculateFontSize(textSize float32) {
 	lines := float32(strings.Count(t.fullText, "\n") + 1)
 	lineTarget := textSize / lines
 
-	fontSz1 := lineTarget / 2.
-	fontSz2 := lineTarget * 2.
-	fontSz3 := lineTarget
+	x1 := lineTarget / 2.
+	x2 := lineTarget * 2.
+	h1 := fyne.MeasureText(t.fullText, x1, t.mTextStyle).Height
+	h2 := fyne.MeasureText(t.fullText, x2, t.mTextStyle).Height
 
 	for i := 0; i < 20; i++ {
-		txtSz1 := fyne.MeasureText(t.fullText, fontSz1, t.mTextStyle)
-		txtSz2 := fyne.MeasureText(t.fullText, fontSz2, t.mTextStyle)
-		h1 := txtSz1.Height
-		h2 := txtSz2.Height
-
 		if h1 == h2 {
 			break // measurement flat: interpolation would divide by zero
 		}
 
 		r3 := (lineTarget - h2) / (h1 - h2)
-		fontSz3 = fontSz1 + r3*(fontSz2-fontSz1)
-		h3 := fyne.MeasureText(t.fullText, fontSz3, t.mTextStyle).Height
+		x3 := x1 + r3*(x2-x1)
+		h3 := fyne.MeasureText(t.fullText, x3, t.mTextStyle).Height
 		if h3 > lineTarget {
-			fontSz2 = fontSz3
+			x2 = x3
+			h2 = h3
 		} else if h3 < lineTarget {
-			fontSz1 = fontSz3
+			x1 = x3
+			h1 = h3
 		} else {
 			break
 		}
 	}
 
-	t.mText.TextSize = fontSz1
+	t.mText.TextSize = x1
 }
 
 // truncateText truncates text with "..." to fit within the available width,
@@ -209,14 +244,14 @@ func (t *SizableLabel) truncateText(text string, availableWidth float32) string 
 		return ""
 	}
 
-	ellipsis := "..."
-	ellipsisWidth := fyne.MeasureText(ellipsis, t.mText.TextSize, t.mText.TextStyle).Width
-
-	// If the full text already fits, return it
-	fullTextWidth := fyne.MeasureText(text, t.mText.TextSize, t.mText.TextStyle).Width
-	if fullTextWidth <= availableWidth {
+	// Full text first: the fits-as-is case then costs a single cached
+	// measurement and never pays for the ellipsis measure.
+	if fyne.MeasureText(text, t.mText.TextSize, t.mText.TextStyle).Width <= availableWidth {
 		return text
 	}
+
+	ellipsis := "..."
+	ellipsisWidth := fyne.MeasureText(ellipsis, t.mText.TextSize, t.mText.TextStyle).Width
 
 	// If even the ellipsis doesn't fit, return empty string
 	if ellipsisWidth >= availableWidth {
@@ -247,11 +282,28 @@ func (t *SizableLabel) truncateText(text string, availableWidth float32) string 
 
 // displayText returns the text to show for the given available width: the
 // full text, or its rune-safe truncation when the label is compressible.
+// Truncation is memoized for one key: layout storms at an unchanged width
+// must not re-run the binary search (each run costs log2(len) measurements
+// plus a rune-slice and prefix-string allocation per probe).
 func (t *SizableLabel) displayText(availableWidth float32) string {
-	if t.canCompress && t.fullText != "" {
-		return t.truncateText(t.fullText, availableWidth)
+	if !t.canCompress || t.fullText == "" {
+		if t.truncCache.valid {
+			t.truncCache = truncMemo{} // release the superseded text immediately
+		}
+		return t.fullText
 	}
-	return t.fullText
+
+	size, style := t.mText.TextSize, t.mText.TextStyle
+	thm := theme.Current()
+	c := &t.truncCache
+	if c.valid && c.width == availableWidth && c.size == size &&
+		c.style == style && c.theme == thm && c.text == t.fullText {
+		return c.out
+	}
+
+	out := t.truncateText(t.fullText, availableWidth)
+	*c = truncMemo{text: t.fullText, width: availableWidth, size: size, style: style, theme: thm, out: out, valid: true}
+	return out
 }
 
 // isTruncated reports whether the currently displayed text is shorter than
@@ -278,17 +330,26 @@ func (r *sizableLabelRenderer) Layout(size fyne.Size) {
 	}
 	availableWidth := size.Width - padding
 
-	w.mText.Text = w.displayText(availableWidth)
+	newText := w.displayText(availableWidth)
+	textChanged := w.mText.Text != newText
+	if textChanged {
+		w.mText.Text = newText
+	}
 
 	if w.mBackground.Visible() {
 		w.mBackground.Move(fyne.NewPos(0., 0.))
 		w.mBackground.Resize(size)
 	}
 
+	// Move and Resize repaint only when the value actually changes; the
+	// explicit Refresh is needed just for the text-content change, so an
+	// unchanged layout pass triggers no text repaint at all.
 	textSize := w.mText.MinSize()
 	w.mText.Move(fyne.NewPos(padding/2., (size.Height-textSize.Height)/2.))
 	w.mText.Resize(fyne.NewSize(availableWidth, textSize.Height))
-	w.mText.Refresh()
+	if textChanged {
+		w.mText.Refresh()
+	}
 }
 
 // MinSize returns the minimum size of the widget
@@ -312,19 +373,36 @@ func (r *sizableLabelRenderer) Objects() []fyne.CanvasObject {
 // Refresh re-applies the label's colors and style to the canvas objects and
 // re-runs Layout at the current size. It is called by BaseWidget.Refresh;
 // SizableLabel deliberately does not override Refresh so the standard
-// widget→renderer chain stays intact.
+// widget→renderer chain stays intact. Fyne's BaseWidget.Refresh schedules no
+// repaint of its own, so the text and background repaints are gated on
+// actual color/style/size/fill/visibility changes: an inert data-driven
+// Refresh triggers no invalidation, while any visual change still repaints.
 func (r *sizableLabelRenderer) Refresh() {
 	w := r.widget
+	textDirty := w.mText.Color != w.mTextColor ||
+		w.mText.TextStyle != w.mTextStyle ||
+		w.mText.TextSize != r.paintedTextSize
 	w.mText.Color = w.mTextColor
 	w.mText.TextStyle = w.mTextStyle
+
+	bgVisible := w.mBackgroundColor != color.Transparent
+	bgDirty := w.mBackground.FillColor != w.mBackgroundColor || w.mBackground.Visible() != bgVisible
 	w.mBackground.FillColor = w.mBackgroundColor
-	if w.mBackgroundColor == color.Transparent {
-		w.mBackground.Hide()
-	} else {
-		w.mBackground.Show()
+	if bgDirty {
+		if bgVisible {
+			w.mBackground.Show()
+		} else {
+			w.mBackground.Hide()
+		}
+		w.mBackground.Refresh()
 	}
-	w.mBackground.Refresh()
+
 	r.Layout(w.Size())
+
+	if textDirty {
+		w.mText.Refresh()
+	}
+	r.paintedTextSize = w.mText.TextSize
 }
 
 // Destroy is called when the widget is destroyed
@@ -419,13 +497,15 @@ func (t *SizableLabel) Dispose() {
 	if t == nil || !t.disposed.CompareAndSwap(false, true) {
 		return
 	}
-	logutil.Debug("sizablelabel", "disposed (tooltip popup: %v)", t.mPopUp != nil)
 	tooltipClock.disarm(t)
-	if t.mPupLbl != nil {
-		t.mPupLbl.Dispose() // owned popup content; cannot own a popup itself
+	t.popupMu.Lock()
+	popup, pupLbl, hadPopup := t.mPopUp, t.mPupLbl, t.mPopUp != nil
+	t.popupMu.Unlock()
+	logutil.Debug("sizablelabel", "disposed (tooltip popup: %v)", hadPopup)
+	if pupLbl != nil {
+		pupLbl.Dispose() // owned popup content; cannot own a popup itself
 	}
-	if t.mPopUp != nil {
-		popup := t.mPopUp
+	if popup != nil {
 		fyne.Do(popup.Hide)
 	}
 }
@@ -480,6 +560,11 @@ func (t *SizableLabel) MouseOut() {
 // ever runs on the UI goroutine; never call it from another goroutine. The
 // popup is built lazily and its content is refreshed from the label's
 // CURRENT text and style at every show, so it can never display stale data.
+// The popup fields are held under popupMu against a concurrent off-thread
+// Dispose (see the field comment), and a label that left its canvas between
+// arming and firing shows nothing: with no widget left on screen there is no
+// MouseOut to ever dismiss the overlay, so it would strand on the canvas and
+// keep the dead label alive.
 // If tooltipProbe is set (tests only) a token is sent non-blockingly after
 // the popup is shown, mirroring FlexButton.
 func (t *SizableLabel) showTooltip(p fyne.Position) {
@@ -489,7 +574,20 @@ func (t *SizableLabel) showTooltip(p fyne.Position) {
 	if !t.isTruncated() {
 		return // text stopped being truncated after the countdown armed
 	}
+	// Real drivers return nil once the object is on no canvas (the test
+	// driver answers heuristically and never nil).
+	if fyne.CurrentApp().Driver().CanvasForObject(t) == nil {
+		logutil.Debug("sizablelabel", "full-text popup suppressed: label detached since arming")
+		return
+	}
 
+	t.popupMu.Lock()
+	if t.disposed.Load() {
+		// Dispose landed after the entry check: its field capture must not
+		// miss a popup we would build from here, or it would show unhidden.
+		t.popupMu.Unlock()
+		return
+	}
 	if t.mPopUp == nil {
 		t.mPupLbl = NewSizableLabel(t.fullText, popupTextHeight, false, false,
 			theme.Color(theme.ColorNameForeground), color.Transparent, false, t.mTextStyle, t.mCanvas)
@@ -501,6 +599,7 @@ func (t *SizableLabel) showTooltip(p fyne.Position) {
 		}
 		t.mPupLbl.SetText(t.fullText) // refits only on line-count change (SetText gate)
 	}
+	t.popupMu.Unlock()
 
 	abs := fyne.CurrentApp().Driver().AbsolutePositionForObject(t).Add(p)
 	nPos := fyne.NewPos(abs.X, abs.Y-t.mPopUp.MinSize().Height)

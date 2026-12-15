@@ -517,3 +517,224 @@ func TestSizableLabelCompressWithoutCanvasStillDisplays(t *testing.T) {
 		t.Error("nil-canvas compressible label must work without tooltip infrastructure")
 	}
 }
+
+// --- performance guards: truncation memo must never go stale ---
+
+func TestSizableLabelTruncationMemoConsistency(t *testing.T) {
+	_, c := slWindow(t)
+	lbl := slNew(c, "a first long label text that will not fit", 20, false, false, true, fyne.TextStyle{})
+
+	const width = float32(120)
+	first := lbl.displayText(width)
+	if !strings.HasSuffix(first, "...") {
+		t.Fatalf("setup: text at %.0f px should truncate, got %q", width, first)
+	}
+	if again := lbl.displayText(width); again != first {
+		t.Fatal("memoized displayText returned different results for identical inputs")
+	}
+	if !lbl.truncCache.valid || lbl.truncCache.text != lbl.fullText || lbl.truncCache.width != width {
+		t.Fatal("displayText did not populate the memo")
+	}
+
+	// Every input of the memo key must invalidate it: a stale hit would
+	// show the previous truncation forever. truncateText ignores the memo,
+	// so it is the fresh-computation oracle here.
+	lbl.SetText("a SECOND long label text that will not fit here at all") // same line count: no refit
+	if got := lbl.displayText(width); got != lbl.truncateText(lbl.fullText, width) {
+		t.Errorf("stale memo after SetText: %q", got)
+	}
+
+	lbl.SetStyle(fyne.TextStyle{Bold: true})
+	if got := lbl.displayText(width); got != lbl.truncateText(lbl.fullText, width) {
+		t.Errorf("stale memo after SetStyle: %q", got)
+	}
+
+	lbl.SetTextSize(36)
+	if got := lbl.displayText(width); got != lbl.truncateText(lbl.fullText, width) {
+		t.Errorf("stale memo after SetTextSize: %q", got)
+	}
+
+	if got := lbl.displayText(width + 40); got != lbl.truncateText(lbl.fullText, width+40) {
+		t.Errorf("stale memo after width change: %q", got)
+	}
+
+	lbl.SetText("")
+	if lbl.truncCache.valid {
+		t.Error("empty text must release the memo entry (superseded text stays pinned otherwise)")
+	}
+}
+
+// A theme change re-runs Layout at the same size with new font metrics: the
+// memo key must carry the theme identity so the truncation recomputes. The
+// theme apply path may itself refresh the tree (re-keying the memo before
+// this test looks at it); both the applied-refresh and a lazy recomputed hit
+// must end with the CURRENT theme's truncation.
+func TestSizableLabelTruncationMemoInvalidatedByTheme(t *testing.T) {
+	a := test.NewApp()
+	t.Cleanup(a.Quit)
+	w := test.NewWindow(nil)
+	origTheme := a.Settings().Theme()
+	lbl := slNew(w.Canvas(), "a first long label text that will not fit", 20, false, false, true, fyne.TextStyle{})
+	w.SetContent(lbl)
+	w.Resize(fyne.NewSize(120, 40))
+
+	const width = float32(120)
+	lbl.displayText(width)
+	if !lbl.truncCache.valid || lbl.truncCache.theme != theme.Current() {
+		t.Fatal("setup: layout must populate the memo with the current theme")
+	}
+
+	a.Settings().SetTheme(theme.LightTheme())
+	t.Cleanup(func() { a.Settings().SetTheme(origTheme) })
+	if theme.Current() == origTheme {
+		t.Fatal("setup: SetTheme did not change theme.Current()")
+	}
+
+	if lbl.truncCache.theme != theme.Current() {
+		t.Error("memo kept the pre-change theme identity — stale truncation")
+	}
+	if got := lbl.displayText(width); got != lbl.truncateText(lbl.fullText, width) {
+		t.Errorf("stale memo across theme change: %q", got)
+	}
+	if again := lbl.displayText(width); again != lbl.truncCache.out {
+		t.Error("memo must hit again after the theme recompute")
+	}
+}
+
+func TestSizableLabelRefreshAndResizeKeepDisplayInSync(t *testing.T) {
+	w, c := slWindow(t)
+	lbl := slNew(c, "status text long enough to need truncation", 20, false, false, true, fyne.TextStyle{})
+	w.SetContent(lbl)
+	w.Resize(fyne.NewSize(60, 40))
+	if !strings.HasSuffix(lbl.mText.Text, "...") {
+		t.Fatalf("narrow resize: displayed text %q not truncated", lbl.mText.Text)
+	}
+
+	// Repetitive Refreshes (ribbon publish pattern) must neither corrupt
+	// nor stale the gated repaint path.
+	lbl.Refresh()
+	lbl.Refresh()
+	lbl.Refresh()
+	if !strings.HasSuffix(lbl.mText.Text, "...") || lbl.mText.Text != lbl.displayText(lbl.Size().Width) {
+		t.Errorf("repeated Refresh corrupted/truncated display: %q", lbl.mText.Text)
+	}
+
+	lbl.SetText("tiny")
+	if lbl.mText.Text != "tiny" {
+		t.Errorf("SetText through the gated path: displayed %q, want %q", lbl.mText.Text, "tiny")
+	}
+
+	lbl.SetTextSize(30)
+	if lbl.mText.Text != "tiny" {
+		t.Errorf("SetTextSize corrupted display: %q", lbl.mText.Text)
+	}
+}
+
+func TestSizableLabelBackgroundStateAfterGatedRefresh(t *testing.T) {
+	_, c := slWindow(t)
+	lbl := NewSizableLabel("bg", 20, false, false, theme.Color(theme.ColorNameForeground),
+		color.NRGBA{R: 1, G: 2, B: 3, A: 255}, false, fyne.TextStyle{}, c)
+	if !lbl.mBackground.Visible() {
+		t.Fatal("opaque background must start visible")
+	}
+	lbl.Refresh()
+	if !lbl.mBackground.Visible() || lbl.mBackground.FillColor != lbl.mBackgroundColor {
+		t.Error("inert Refresh changed background state")
+	}
+	lbl.mBackgroundColor = color.Transparent
+	lbl.Refresh()
+	if lbl.mBackground.Visible() {
+		t.Error("background still visible after switch to transparent")
+	}
+	lbl.mBackgroundColor = color.NRGBA{R: 9, G: 9, B: 9, A: 255}
+	lbl.Refresh()
+	if !lbl.mBackground.Visible() || lbl.mBackground.FillColor != lbl.mBackgroundColor {
+		t.Error("background did not return with the new color")
+	}
+}
+
+// A show in flight while Dispose runs must not leave an un-hidden popup:
+// the build path re-checks disposal under the popup lock, so after Dispose
+// no show can (re)create the popup at all.
+func TestSizableLabelShowAfterDisposeCannotRebuildPopup(t *testing.T) {
+	w, c := slWindow(t)
+	lbl := slNew(c, "text truncated here for the dispose race test", 20, false, false, true, fyne.TextStyle{})
+	w.SetContent(lbl)
+	w.Resize(fyne.NewSize(50, 40))
+
+	lbl.Dispose()
+	lbl.showTooltip(fyne.NewPos(5, 5))
+
+	if lbl.mPopUp != nil {
+		t.Error("showTooltip after Dispose built the popup the owner already released")
+	}
+	if slPopupShown(c, lbl) {
+		t.Error("showTooltip after Dispose left a popup on the overlay stack")
+	}
+}
+
+// --- performance benchmarks (truncation path) ---
+
+func slBenchLabel(b *testing.B) (fyne.Window, *SizableLabel) {
+	a := test.NewApp()
+	b.Cleanup(a.Quit)
+	w := test.NewWindow(nil)
+	lbl := slNew(w.Canvas(),
+		"a label long enough that most realistic widths truncate this text",
+		20, false, false, true, fyne.TextStyle{})
+	w.SetContent(lbl)
+	w.Resize(fyne.NewSize(120, 40))
+	return w, lbl
+}
+
+// memo-hit micro path: repeated displayText at an unchanged width — the cost
+// of one steady layout pass's truncation step, not the whole pass (see the
+// Refresh benchmark for the end-to-end steady cost).
+func BenchmarkSizableLabelDisplayTextSteady(b *testing.B) {
+	_, lbl := slBenchLabel(b)
+	lbl.displayText(120) // fill memo + warm the driver's text cache
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if lbl.displayText(120) == "" {
+			b.Fatal("unexpected empty display")
+		}
+	}
+}
+
+// churn: every call gets a fresh width, defeating any memo — the raw
+// truncation cost.
+func BenchmarkSizableLabelDisplayTextChurn(b *testing.B) {
+	_, lbl := slBenchLabel(b)
+	lbl.displayText(120) // warm the driver's text cache
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if lbl.displayText(float32(119+(i%13))) == "" {
+			b.Fatal("unexpected empty display")
+		}
+	}
+}
+
+// end-to-end steady Refresh (the ribbon-publish pattern): must stay inert —
+// memo hit plus gated repaints.
+func BenchmarkSizableLabelRefreshSteady(b *testing.B) {
+	_, lbl := slBenchLabel(b)
+	lbl.Refresh() // warm memo + first-sync repaint state
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		lbl.Refresh()
+	}
+}
+
+// refit path: the iterative font fit run by SetTextSize/SetStyle.
+func BenchmarkSizableLabelRefit(b *testing.B) {
+	_, lbl := slBenchLabel(b)
+	lbl.refit() // warm the driver's text cache
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		lbl.refit()
+	}
+}
