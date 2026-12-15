@@ -49,6 +49,12 @@ const (
 //     it expires, the full text pops up — captured at show time, in the
 //     label's current style — above the pointer on the label's canvas.
 //
+// Color model: by default the label is a detached canvas.Text-style object —
+// it keeps the colors passed to the constructor and does not follow theme
+// changes. Call SetThemeOriented(true) to switch it to regular themed-widget
+// behavior (live theme foreground/background and a font re-fit on theme
+// change); see that method.
+//
 // All methods other than Dispose must run on the UI goroutine (standard
 // Fyne widget contract). Dispose is idempotent and safe from any goroutine.
 type SizableLabel struct {
@@ -63,6 +69,15 @@ type SizableLabel struct {
 	canCompress      bool
 	fullText         string
 	mTextStyle       fyne.TextStyle
+
+	// themeOriented makes the label re-read theme colors (and re-fit its
+	// font) on every theme change instead of keeping the construction-time
+	// capture; appliedTheme/appliedVariant are the theme identity whose
+	// colors/metrics the captured fields currently reflect.
+	// UI-goroutine-only fields (see SetThemeOriented).
+	themeOriented  bool
+	appliedTheme   fyne.Theme
+	appliedVariant fyne.ThemeVariant
 
 	// mCanvas is the canvas for the full-text popup tooltip; may be nil, in
 	// which case a compressible label still truncates but never pops up.
@@ -126,7 +141,9 @@ type sizableLabelRenderer struct {
 // alignCenter: if true, text is centered, otherwise left-aligned.
 // textColor: color of the text.
 // backgroundColor: color of the background rectangle; pass color.Transparent
-// exactly for no background (the rectangle is then hidden).
+// exactly for no background (the rectangle is then hidden). With
+// SetThemeOriented(true) a non-transparent background tracks the theme
+// background instead.
 // canCompress: if true, the display text is truncated with "..." to fit the
 // widget's current width and a hover popup offers the full text.
 // textStyle: the text style (bold, italic, monospace, underline).
@@ -377,8 +394,24 @@ func (r *sizableLabelRenderer) Objects() []fyne.CanvasObject {
 // repaint of its own, so the text and background repaints are gated on
 // actual color/style/size/fill/visibility changes: an inert data-driven
 // Refresh triggers no invalidation, while any visual change still repaints.
+// A theme-oriented label first re-reads the live theme (see SetThemeOriented):
+// Fyne's theme apply walks every object calling Refresh, so this is the
+// change signal — captured fields and the font fit update before the dirty
+// compare, and the existing gates then repaint.
 func (r *sizableLabelRenderer) Refresh() {
 	w := r.widget
+	if w.themeOriented {
+		th, variant := theme.Current(), fyne.CurrentApp().Settings().ThemeVariant()
+		if th != w.appliedTheme || variant != w.appliedVariant {
+			w.appliedTheme, w.appliedVariant = th, variant
+			w.mTextColor = theme.Color(theme.ColorNameForeground)
+			if w.mBackgroundColor != color.Transparent {
+				w.mBackgroundColor = theme.Color(theme.ColorNameBackground)
+			}
+			w.refit() // the new theme's font metrics change the fitting size
+		}
+	}
+
 	textDirty := w.mText.Color != w.mTextColor ||
 		w.mText.TextStyle != w.mTextStyle ||
 		w.mText.TextSize != r.paintedTextSize
@@ -453,6 +486,34 @@ func (t *SizableLabel) SetStyle(style fyne.TextStyle) {
 // GetStyle returns the current text style
 func (t *SizableLabel) GetStyle() fyne.TextStyle {
 	return t.mTextStyle
+}
+
+// SetThemeOriented switches between the two color models:
+//   - false (default, the historical behavior): the label keeps the colors
+//     passed to the constructor; a theme switch does not recolor it (only
+//     truncation recomputes). This is the detached canvas.Text-style model.
+//   - true: on every theme change the label re-reads
+//     theme.Color(theme.ColorNameForeground) and, when its background is not
+//     the color.Transparent sentinel, theme.Color(theme.ColorNameBackground),
+//     and re-fits the font to its configured height with the new theme's
+//     metrics — behaving like a regular themed widget.
+//
+// Toggling off freezes whatever colors are currently applied; toggling on
+// snaps to the current theme immediately. Must run on the UI goroutine
+// (standard Fyne widget contract). The owned full-text popup label of a
+// compressible label inherits the flag.
+func (t *SizableLabel) SetThemeOriented(oriented bool) {
+	if t.themeOriented == oriented {
+		return
+	}
+	t.themeOriented = oriented
+	t.Refresh()
+}
+
+// ThemeOriented reports whether the label follows live theme changes
+// (see SetThemeOriented).
+func (t *SizableLabel) ThemeOriented() bool {
+	return t.themeOriented
 }
 
 // MinSize returns the minimum size required by this widget: height is always
@@ -598,6 +659,9 @@ func (t *SizableLabel) showTooltip(p fyne.Position) {
 			t.mPupLbl.SetStyle(t.mTextStyle)
 		}
 		t.mPupLbl.SetText(t.fullText) // refits only on line-count change (SetText gate)
+	}
+	if t.mPupLbl.ThemeOriented() != t.themeOriented {
+		t.mPupLbl.SetThemeOriented(t.themeOriented) // owned popup follows the owner's color model
 	}
 	t.popupMu.Unlock()
 

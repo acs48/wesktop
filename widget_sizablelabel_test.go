@@ -518,6 +518,119 @@ func TestSizableLabelCompressWithoutCanvasStillDisplays(t *testing.T) {
 	}
 }
 
+// --- theme-oriented mode (SetThemeOriented) ---
+
+// slThemeTest creates an app whose theme is restored after the test.
+func slThemeTest(t *testing.T) (fyne.App, fyne.Window, fyne.Canvas) {
+	t.Helper()
+	a := test.NewApp()
+	t.Cleanup(a.Quit)
+	w := test.NewWindow(nil)
+	origTheme := a.Settings().Theme()
+	t.Cleanup(func() { a.Settings().SetTheme(origTheme) })
+	return a, w, w.Canvas()
+}
+
+func slThemeColor(name fyne.ThemeColorName) color.Color {
+	return theme.Current().Color(name, fyne.CurrentApp().Settings().ThemeVariant())
+}
+
+func TestSizableLabelDefaultStaysCapturedOnThemeChange(t *testing.T) {
+	a, w, c := slThemeTest(t)
+	fg := color.NRGBA{R: 200, G: 0, B: 0, A: 255}
+	bg := color.NRGBA{R: 0, G: 0, B: 200, A: 255}
+	lbl := NewSizableLabel("captured", 20, false, false, fg, bg, false, fyne.TextStyle{}, c)
+	w.SetContent(lbl)
+
+	a.Settings().SetTheme(theme.DarkTheme())
+	lbl.Refresh()
+
+	if lbl.mTextColor != fg || lbl.mBackgroundColor != bg {
+		t.Errorf("default mode recolored on theme change: %v / %v", lbl.mTextColor, lbl.mBackgroundColor)
+	}
+	if lbl.mText.Color != fg {
+		t.Error("default mode must keep painting the captured color")
+	}
+}
+
+func TestSizableLabelThemeOrientedFollowsAndRefits(t *testing.T) {
+	a, w, c := slThemeTest(t)
+	a.Settings().SetTheme(theme.LightTheme())
+	lbl := NewSizableLabel("oriented refit 0123", 30, false, false,
+		color.NRGBA{R: 200, G: 0, B: 0, A: 255},
+		color.NRGBA{R: 0, G: 0, B: 200, A: 255}, false, fyne.TextStyle{}, c)
+	w.SetContent(lbl)
+	lbl.SetThemeOriented(true)
+
+	if !lbl.ThemeOriented() {
+		t.Error("ThemeOriented getter must reflect the flag")
+	}
+	wantFG, wantBG := slThemeColor(theme.ColorNameForeground), slThemeColor(theme.ColorNameBackground)
+	if lbl.mTextColor != wantFG || lbl.mBackgroundColor != wantBG {
+		t.Errorf("enabling did not snap to the current theme: got %v/%v want %v/%v",
+			lbl.mTextColor, lbl.mBackgroundColor, wantFG, wantBG)
+	}
+	if lbl.mText.Color != wantFG {
+		t.Error("paint state not synced to the live foreground")
+	}
+
+	a.Settings().SetTheme(theme.DarkTheme())
+	lbl.Refresh()
+	if lbl.mTextColor != slThemeColor(theme.ColorNameForeground) ||
+		lbl.mBackgroundColor != slThemeColor(theme.ColorNameBackground) {
+		t.Error("theme change did not recolor an oriented label")
+	}
+
+	// The font must still fit the configured height under the new theme.
+	got := fyne.MeasureText("oriented refit 0123", lbl.GetFontSize(), fyne.TextStyle{}).Height
+	if got > 30 || got < 28 {
+		t.Errorf("after theme switch: line height %.2f not within [28, 30] (font %.2f)", got, lbl.GetFontSize())
+	}
+
+	lbl.SetThemeOriented(false)
+	capturedFG := lbl.mTextColor
+	a.Settings().SetTheme(theme.LightTheme())
+	lbl.Refresh()
+	if lbl.mTextColor != capturedFG {
+		t.Error("toggle-off must freeze the applied colors, not resume capture-or-re-read")
+	}
+}
+
+func TestSizableLabelThemeOrientedKeepsTransparentBackground(t *testing.T) {
+	a, w, c := slThemeTest(t)
+	lbl := slNew(c, "no bg", 20, false, false, false, fyne.TextStyle{})
+	w.SetContent(lbl)
+	lbl.SetThemeOriented(true)
+
+	a.Settings().SetTheme(theme.DarkTheme())
+	lbl.Refresh()
+
+	if lbl.mBackgroundColor != color.Transparent || lbl.mBackground.Visible() {
+		t.Error("the color.Transparent sentinel must survive oriented mode")
+	}
+	if lbl.mTextColor != slThemeColor(theme.ColorNameForeground) {
+		t.Error("transparent-background label must still follow the theme foreground")
+	}
+}
+
+func TestSizableLabelOrientedPopupInheritsColorModel(t *testing.T) {
+	_, w, c := slThemeTest(t)
+	p02ShortDelay(t, 50*time.Millisecond)
+
+	lbl := slNew(c, "a truncated oriented label needing a full-text popup", 20,
+		false, false, true, fyne.TextStyle{})
+	w.SetContent(lbl)
+	w.Resize(fyne.NewSize(50, 40))
+	lbl.SetThemeOriented(true)
+
+	probe := slProbe(t, lbl)
+	test.MoveMouse(c, fyne.NewPos(10, 10))
+	slWaitShown(t, c, lbl, probe, "popup never showed")
+	if !lbl.mPupLbl.ThemeOriented() {
+		t.Error("owned popup label did not inherit the owner's theme orientation")
+	}
+}
+
 // --- performance guards: truncation memo must never go stale ---
 
 func TestSizableLabelTruncationMemoConsistency(t *testing.T) {
