@@ -104,7 +104,7 @@ func sizableLabelTab(w fyne.Window) fyne.CanvasObject {
 		smallLabel,
 		heading("Heights — set the widget height, the font auto-fits"),
 		container.NewVBox(heightRows...),
-		heading("Widths — canCompress truncates to the column; hover truncated text for the popup"),
+		heading("Widths — canCompress truncates to the column; rest the pointer on a truncated cell (2 s tooltip dwell) for the full-text popup"),
 		compressRow,
 	))
 }

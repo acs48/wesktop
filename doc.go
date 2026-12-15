@@ -33,7 +33,8 @@
 //
 // Custom widgets that extend Fyne's standard widget set:
 //
-//   - SizableLabel: Label with configurable text size
+//   - SizableLabel: Label whose font size auto-fits a set widget height,
+//     with optional width truncation and full-text hover popup
 //   - MiniWidget: Compact container widget for toolbars and ribbons
 //   - FlexButton: Highly customizable button with images, text, and tooltips
 //   - ListableSearchableWidget: Widget with built-in list and search functionality

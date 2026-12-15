@@ -170,24 +170,38 @@ c := container.New(&wesktop.PaddedBox{}, bg, label)
 
 #### SizableLabel
 
-A label with configurable text size, optional truncation, multiline support, and
-custom colors.
+A label whose font size is derived from the **widget height** instead of
+being set directly: pass a target vertical size and the widget iteratively
+finds the font size whose rendered text fits it — labels and UI blocks that
+share a height value then align without font-size trial and error.
+Readability at small heights is at your risk; that is the trade. Multi-line
+text (`\n`) splits the configured height across its lines; there is no
+automatic word wrapping.
 
 ```go
 label := wesktop.NewSizableLabel(
-    "Hello World",                       // text
-    24.0,                                // font size
-    false,                               // truncate
-    true,                                // multiline
+    "Hello World",                          // text
+    24.0,                                   // widget height (px) — the font auto-fits it
+    false,                                  // padded: reserve padding inside the widget
+    true,                                   // align center
     theme.Color(theme.ColorNameForeground), // text color
-    color.Transparent,                   // background color
-    false,                               // use system text size
-    fyne.TextStyle{Bold: true},          // text style
-    myCanvas,                            // canvas (for text measurement)
+    color.Transparent,                      // background (pass this exact value for none)
+    true,                                   // canCompress: truncate "..." to the widget width
+    fyne.TextStyle{Bold: true},             // text style
+    myWindow.Canvas(),                      // canvas for the hover popup (nil = no popup)
 )
-label.SetText("New text")
-label.Refresh()
+label.SetText("New text") // re-fits the font and re-truncates
+_ = label.GetFontSize()   // the derived font size
 ```
+
+`MinSize` height is always the configured size; width is the measured text
+plus theme padding, or a 100 px floor when compressible. With
+`canCompress`, text that no longer fits truncates with `"..."`, and hovering
+the truncated label arms the standard wesktop tooltip dwell — when it
+expires, the full text pops up in the label's current style above the
+pointer. `Dispose()` (idempotent, safe from any goroutine) cancels an armed
+countdown and hides the popup; Ribbon and MiniWidget dispose the label trees
+they build, application code should call it for manually detached ones.
 
 #### FlexButton
 
