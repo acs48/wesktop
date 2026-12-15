@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver/desktop"
@@ -27,6 +28,7 @@ func TestP04SizableLabelHoverDispatchesWhenTruncated(t *testing.T) {
 	a := test.NewApp()
 	t.Cleanup(a.Quit)
 	w := test.NewWindow(nil)
+	p02ShortDelay(t, 50*time.Millisecond)
 
 	lbl := NewSizableLabel("a very long status bar label that cannot fit", 20,
 		false, false, theme.Color(theme.ColorNameForeground), color.Transparent,
@@ -44,13 +46,12 @@ func TestP04SizableLabelHoverDispatchesWhenTruncated(t *testing.T) {
 	}
 
 	hover := fyne.NewPos(10, 10)
+	probe := slProbe(t, lbl)
 	test.MoveMouse(w.Canvas(), hover)
-	if !lbl.mPopUp.Visible() {
-		t.Error("truncated label hovered but full-text popup did not show")
-	}
+	slWaitShown(t, w.Canvas(), lbl, probe, "truncated label hovered but full-text popup did not show")
 
 	test.MoveMouse(w.Canvas(), fyne.NewPos(200, 200))
-	if lbl.mPopUp.Visible() {
-		t.Error("popup still visible after the pointer left the label")
+	if slPopupShown(w.Canvas(), lbl) {
+		t.Error("popup still on the overlay stack after the pointer left the label")
 	}
 }
