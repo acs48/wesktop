@@ -9,7 +9,9 @@ package main
 // example_widgets demonstrates the custom widgets provided by wesktop,
 // one widget per tab, organized in left-side tabs (same pattern as
 // example_layouts). SizableLabel is the first tab so its sizing and
-// truncation behavior can be reviewed visually in isolation.
+// truncation behavior can be reviewed visually in isolation. The last tab,
+// Theming, is cross-cutting: a light/dark selector to watch which widgets
+// follow the Fyne theme live versus capture it at construction.
 // Run with: go run . (or fyne serve for WASM)
 
 import (
@@ -241,6 +243,96 @@ func ribbonTab(w fyne.Window) fyne.CanvasObject {
 	return container.NewBorder(ribbon, nil, nil, nil, body)
 }
 
+// --- Theming: one place to flip dark/light and watch how widgets react ---
+// On Settings().SetTheme the driver refreshes every widget. The split to
+// observe: Fyne stock widgets repaint live, and the wesktop COMPOSITES
+// (FlexButton, MiniWidget) repaint too because their Refresh() re-reads
+// theme.Color() and pushes it into their child labels. A raw SizableLabel is
+// different — it snapshots its colors at construction and only re-applies
+// those, so it keeps its construction-time palette (only its truncation
+// recomputes). The Rebuild button recreates the gallery so the raw labels
+// pick up the current theme colors.
+func themingTab(w fyne.Window) fyne.CanvasObject {
+	c := w.Canvas()
+
+	gallery := container.NewVBox()
+	var owned []fyne.CanvasObject
+	var oriented *wesktop.SizableLabel
+
+	orientedCheck := widget.NewCheck("theme-oriented (follows the live theme)", func(on bool) {
+		if oriented != nil {
+			oriented.SetThemeOriented(on)
+		}
+	})
+	orientedCheck.SetChecked(true) // showcase the live-following behavior without a rebuild
+
+	rebuild := func() {
+		for _, o := range owned {
+			if d, ok := o.(interface{ Dispose() }); ok {
+				d.Dispose()
+			}
+		}
+		owned = owned[:0]
+
+		title := wesktop.NewSizableLabel("Captured SizableLabel — colors from construction",
+			30, false, false, theme.Color(theme.ColorNameForeground),
+			theme.Color(theme.ColorNameInputBackground), false, fyne.TextStyle{Bold: true}, c)
+		oriented = wesktop.NewSizableLabel("Theme-oriented SizableLabel — follows the live theme",
+			30, false, false, theme.Color(theme.ColorNameForeground),
+			theme.Color(theme.ColorNameInputBackground), false, fyne.TextStyle{Bold: true}, c)
+		oriented.SetThemeOriented(orientedCheck.Checked)
+		compress := wesktop.NewSizableLabel(
+			"Compressible SizableLabel — narrow the window until this truncates, then rest the pointer 2 s for the full-text popup. Truncation recomputes on a theme switch; the captured colors need Rebuild.",
+			20, false, false, theme.Color(theme.ColorNameForeground),
+			color.Transparent, true, fyne.TextStyle{}, c)
+		flex := wesktop.NewFlexButton("FlexButton", []fyne.Resource{theme.MediaPlayIcon()},
+			true, false, false, false, false, 44, 18, c, nil, nil, nil)
+		mwContent := canvas.NewRectangle(theme.Color(theme.ColorNameSuccess))
+		mwContent.SetMinSize(fyne.NewSize(180, 60))
+		mw := wesktop.NewMiniWidget("MiniWidget", false, 24, mwContent, false,
+			true, nil, true, nil, false, nil, nil, false, nil, nil, c)
+		shadowed := wesktop.NewShadowedWidget(widget.NewLabel("ShadowedWidget wraps this label"))
+		stock := widget.NewButton("Fyne stock button — follows the theme live", func() {})
+
+		owned = append(owned, title, oriented, compress, flex, mw, shadowed)
+
+		gallery.RemoveAll()
+		for _, o := range []fyne.CanvasObject{
+			title, oriented, compress, container.NewHBox(stock, shadowed), flex, mw,
+		} {
+			gallery.Add(o)
+		}
+	}
+
+	rg := widget.NewRadioGroup([]string{"Light", "Dark"}, func(sel string) {
+		switch sel {
+		case "Dark":
+			fyne.CurrentApp().Settings().SetTheme(theme.DarkTheme())
+			logutil.Info("main", "theme switched to Dark")
+		case "Light":
+			fyne.CurrentApp().Settings().SetTheme(theme.LightTheme())
+			logutil.Info("main", "theme switched to Light")
+		}
+	})
+	rg.Horizontal = true
+	if fyne.CurrentApp().Settings().ThemeVariant() == theme.VariantDark {
+		rg.Selected = "Dark"
+	} else {
+		rg.Selected = "Light"
+	}
+
+	rebuild()
+
+	top := container.NewVBox(
+		heading("Theming — dark / light"),
+		container.NewBorder(nil, nil, widget.NewLabel("App theme:"),
+			widget.NewButtonWithIcon("Rebuild gallery", theme.ViewRefreshIcon(), rebuild), rg),
+		container.NewHBox(orientedCheck),
+		widget.NewLabel("Switch the theme: the stock button, FlexButton and MiniWidget repaint live; the captured SizableLabel keeps its construction-time colors until Rebuild — or tick theme-oriented and it follows without one."),
+	)
+	return container.NewBorder(top, nil, nil, nil, container.NewVScroll(gallery))
+}
+
 func main() {
 	logutil.SetGlobalLogger(logutil.NewSimpleLogger(os.Stdout, logutil.DefaultFilter()))
 	logutil.Info("main", "wesktop widgets example starting")
@@ -257,6 +349,7 @@ func main() {
 		container.NewTabItem("MiniWidget", miniWidgetTab(myWindow)),
 		container.NewTabItem("SideBar", sideBarTab(myWindow)),
 		container.NewTabItem("Ribbon", ribbonTab(myWindow)),
+		container.NewTabItem("Theming", themingTab(myWindow)),
 	)
 	tabs.SetTabLocation(container.TabLocationLeading)
 
