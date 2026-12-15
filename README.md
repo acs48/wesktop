@@ -203,6 +203,14 @@ pointer. `Dispose()` (idempotent, safe from any goroutine) cancels an armed
 countdown and hides the popup; Ribbon and MiniWidget dispose the label trees
 they build, application code should call it for manually detached ones.
 
+By default the label keeps the colors passed to the constructor (its
+`theme.Color(...)` arguments are captured, like a detached `canvas.Text`), so
+it does **not** recolor on a Fyne theme switch. Call
+`label.SetThemeOriented(true)` to opt into regular themed-widget behavior: it
+then re-reads the theme foreground (and, unless the background is
+`color.Transparent`, the theme background) and re-fits its font on every theme
+change. Toggling back off freezes whatever colors are current.
+
 #### FlexButton
 
 The toolkit's workhorse button — the widget every ribbon and menu is built
