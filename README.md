@@ -641,18 +641,18 @@ layer that builds on Fyne through its public API — not a fork, not a
 competitor, and not a replacement for it.
 
 - Fyne — the toolkit, its name and its branding — belongs to the Fyne
-  developers and contributors (MIT-licensed). wesktop is an independent,
-  unofficial project: it is not affiliated with, endorsed by, or sponsored
-  by the Fyne project.
+  developers and contributors (BSD 3-Clause licensed). wesktop is an
+  independent, unofficial project: it is not affiliated with, endorsed by,
+  or sponsored by the Fyne project.
 - Everything that works well here stands on Fyne's foundation; anything
   that works poorly is wesktop's own fault.
 - All wesktop code is original work by its author, written against Fyne's
   public API. The only third-party derivations are the small Go standard
   library helpers listed under [License → Third-Party
   Notices](#third-party-notices).
-- Fyne's MIT license expressly permits building, publishing and even
-  commercializing software like this, provided attribution is preserved —
-  which this page, [LICENSE](LICENSE) and [NOTICE](NOTICE) do.
+- Fyne's BSD 3-Clause license expressly permits building, publishing and
+  even commercializing software like this, provided attribution is
+  preserved — which this page, [LICENSE](LICENSE) and [NOTICE](NOTICE) do.
 - If a current Fyne release already offers a built-in way to do something
   wesktop provides, prefer upstream. Fyne moves quickly, and nothing here
   claims to be a better mousetrap than the toolkit it stands on.
@@ -685,8 +685,19 @@ This project is licensed under the MIT License - see the
 
 ### Third-Party Notices
 
-Portions of `utility_formgen.go` (the extended duration parsing/formatting
-helpers) are derived from the Go standard library `time` package and are
-used under the Go BSD-3-Clause license, Copyright (c) 2009 The Go Authors.
-See the [NOTICE](NOTICE) file and the attribution comment in that source
-file for the full license text.
+wesktop builds on these open source projects, each remaining under its own
+license; wesktop copies none of their source — the Go toolchain fetches
+every dependency together with its license file:
+
+| Project | License | Where it is used |
+|---------|---------|------------------|
+| [Fyne](https://fyne.io/) v2 | BSD 3-Clause | the toolkit this project builds on |
+| [goldmark](https://github.com/yuin/goldmark) | MIT | Markdown parsing in `markdownrenderer` |
+| [logutil](https://github.com/acs48/logutil) | MIT | logging (same author's companion module) |
+
+The only code derived from elsewhere is vendored: portions of
+`utility_formgen.go` (the extended duration parsing/formatting helpers) are
+derived from the Go standard library `time` package and are used under the
+Go BSD-3-Clause license, Copyright (c) 2009 The Go Authors. See the
+[NOTICE](NOTICE) file and the attribution comment in that source file for
+the full license text.
