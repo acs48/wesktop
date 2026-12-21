@@ -180,10 +180,58 @@ func miniWidgetTab(w fyne.Window) fyne.CanvasObject {
 		nil, w.Canvas(),
 	)
 
-	return container.NewVBox(
+	// Bound to an ActionItem: one item drives the block and the buttons below
+	// publish property changes. Watch: rename reflow, hide/show, the disabled
+	// veil (content dims and input is blocked across the whole block),
+	// minimize collapse, SetContent swap. Console: OnMinimize
+	// logs the callback's NEW-state argument.
+	boundItem := wesktop.NewActionItem("Bound panel", "bound demo", false, false,
+		[]fyne.Resource{}, false, false, false, 0, nil, nil)
+	contentA := widget.NewButton("content A — input is blocked while disabled", func() {
+		logutil.Info("main", "MiniWidget content A tapped")
+	})
+	contentB := canvas.NewRectangle(colCellC)
+	contentB.SetMinSize(fyne.NewSize(200, 60))
+	contentBVisible := false
+	boundMW := wesktop.NewMiniWidget("Bound panel", true, 26, contentA, true,
+		true, func(minimized bool) { logutil.Info("main", fmt.Sprintf("OnMinimize: new state = %v", minimized)) },
+		true, func() { logutil.Info("main", "close tapped: bound item hidden") },
+		true,
+		func(mw *wesktop.MiniWidget) { logutil.Info("main", "move up requested") },
+		func(mw *wesktop.MiniWidget) { logutil.Info("main", "move down requested") },
+		true, func(o fyne.CanvasObject) { logutil.Info("main", "more tapped") },
+		boundItem, w.Canvas())
+
+	renamed := false
+	ctrlRow := container.NewHBox(
+		widget.NewButton("rename", func() {
+			renamed = !renamed
+			if renamed {
+				boundItem.SetName("Bound panel — a much longer title")
+			} else {
+				boundItem.SetName("Bound panel")
+			}
+		}),
+		widget.NewButton("disable/enable", func() { boundItem.Disable(!boundItem.IsDisabled()) }),
+		widget.NewButton("hide/show", func() { boundItem.Hide(!boundItem.IsHidden()) }),
+		widget.NewButton("minimize/restore", func() { boundItem.Minimize(!boundItem.IsMinimized()) }),
+		widget.NewButton("swap content", func() {
+			contentBVisible = !contentBVisible
+			if contentBVisible {
+				boundMW.SetContent(contentB)
+			} else {
+				boundMW.SetContent(contentA)
+			}
+		}),
+	)
+
+	return container.NewVScroll(container.NewVBox(
 		heading("MiniWidget"),
 		standaloneMW,
-	)
+		heading("Bound to an ActionItem — publish property changes with the buttons"),
+		ctrlRow,
+		boundMW,
+	))
 }
 
 // --- SideBar: vertical sidebar with mini widgets ---
