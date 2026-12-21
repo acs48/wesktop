@@ -549,6 +549,13 @@ func (t *FlexButton) Refresh() {
 		if want := i == t.mState; o.Visible() != want {
 			if want {
 				o.Show()
+				if t.Visible() {
+					// v2.7.4 asymmetry: Image.Hide repaints but Show is
+					// flag-only (canvas/base.go) — a state change whose only
+					// transition is a show would leave the button iconless
+					// until an unrelated repaint (review P0-6 finding 2).
+					canvas.Refresh(o)
+				}
 			} else {
 				o.Hide()
 			}
@@ -728,10 +735,18 @@ func (t *FlexButton) applyData() {
 		t.Enable()
 	}
 
+	wasVisible := t.Visible()
 	if t.refresher.IsHidden() {
 		t.Hide()
 	} else {
 		t.Show()
+	}
+	if !wasVisible && t.Visible() {
+		// v2.7.4 asymmetry: BaseWidget.Show() only flips the flag and calls
+		// the (now gated) widget Refresh, while Hide() invalidates the canvas
+		// — a pure show publish would leave the button ghosted and siblings
+		// unreflowed (review P0-6 finding 1). canvas.Refresh is detached-safe.
+		canvas.Refresh(t)
 	}
 
 	stateChanged := false
