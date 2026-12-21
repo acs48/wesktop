@@ -217,22 +217,23 @@ change. Toggling back off freezes whatever colors are current.
 The toolkit's workhorse button — the widget every ribbon and menu is built
 from. It shows one text and **one icon per state**: each resource passed in
 stands for one integer state, and the icon matching the current state is
-the visible one. Layout, tooltips and a tap animation are configurable, and
-an optional `ActionItem` binding (any `FlexButtonRefresher`) drives text,
-description, state, disabled and hidden live.
+the visible one (a state beyond the icon count shows no icon). Layout,
+tooltips and a tap animation are configurable, and an optional `ActionItem`
+binding (any `FlexButtonRefresher`) drives text, description, state, disabled
+and hidden live.
 
 ```go
 btn := wesktop.NewFlexButton(
     "Save",                                    // text
     []fyne.Resource{theme.DocumentSaveIcon()}, // icons
     false,   // text/icon horizontal
-    false,   // compress text
+    false,   // hide text when space is tight (arms the hover popup)
     false,   // image padded
     false,   // has more icon
     false,   // more icon below
     60.0,    // full height
     20.0,    // text height
-    canvas,  // canvas
+    canvas,  // canvas (nil = no tooltip popup)
     func(state int) { /* on tap */ },          // callback
     nil,     // refresher (optional)
     nil,     // tooltip binding (optional)
@@ -249,18 +250,20 @@ mute := wesktop.NewActionItem("Mute", "Toggle audio", false, false,
 mute.SetTriggered(func(state int) { mute.SetState((state + 1) % 2) })
 
 btn := wesktop.NewFlexButtonFromActionItem(mute, false, false, false, false, 60, 20, canvas, nil)
-mute.SetState(1) // anywhere in the app: the button's icon swaps automatically
+mute.SetState(1) // anywhere in the app — even another goroutine: the icon swaps safely
 ```
 
 **Tooltips** — with no `toolTipper` binding, hovering a button whose label
-is hidden pops up its text/description after a 2 s dwell; passing a
-`binding.String` as `toolTipper` instead writes hover descriptions into it
-(status-bar style) and turns the popup off.
+is hidden pops up its text/description after a 2 s dwell (kept inside the
+window's top edge); passing a `binding.String` as `toolTipper` instead
+writes hover descriptions into it (status-bar style) and turns the popup
+off.
 
 **Ownership** — call `btn.Dispose()` when a button is detached for good:
 it stops refresher listeners and cancels pending tooltip countdowns; it is
-idempotent and safe from any goroutine. See [`example_flexbutton`](example_flexbutton/)
-for a gallery of all variants.
+idempotent and safe from any goroutine. Buttons built by a `Ribbon`, menu or
+`MiniWidget` are owned by that parent — don't dispose those yourself. See
+[`example_flexbutton`](example_flexbutton/) for a gallery of all variants.
 
 #### MiniWidget
 

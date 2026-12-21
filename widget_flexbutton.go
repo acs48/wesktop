@@ -22,21 +22,47 @@ import (
 	"github.com/acs48/wesktop/dataconnector"
 )
 
+// FlexButtonRefresher is the read-only data view a bound FlexButton keeps in
+// sync: a publisher (normally an *ActionItem) whose property changes repaint
+// the button in place. Implementers embed dataconnector.DataPublisherBase and
+// call NewDataAvaliable() after every property change. Setters may run on any
+// goroutine — FlexButton marshals each refresh onto the UI goroutine itself
+// (see NewDataReader), so implementations need no UI locking.
 type FlexButtonRefresher interface {
 	dataconnector.DataPublisher
 
-	GetName() string
-
-	GetDescription() string
-
-	IsDisabled() bool
-
-	IsHidden() bool
-
-	GetState() int
+	GetName() string        // button text; also the tooltip fallback
+	GetDescription() string // tooltip text; empty falls back to GetName()
+	IsDisabled() bool       // true greys the button and swallows taps
+	IsHidden() bool         // true hides the whole widget
+	GetState() int          // index of the visible icon; out of range shows none
 }
 
-// FlexButton is a fyne compatible widget which defines a flexible and customizable button widget.
+// FlexButton is the toolkit's core building-block button: one text line plus
+// one icon at a time, an optional "more" indicator, and per-state icons —
+// each resource passed at construction represents one integer state, and the
+// image matching the current state is the visible one (a state beyond the
+// icon count shows no icon). It is the leaf widget of Ribbon, ActionableMenu
+// and MiniWidget, and works standalone.
+//
+// Data model: pass an *ActionItem (any FlexButtonRefresher) as the refresher
+// and the button stays in sync in place — name, description, disabled, hidden
+// and state changes update the existing widgets instead of rebuilding them,
+// and the setters are safe from any goroutine (the update is marshalled
+// through fyne.Do). Unbound buttons stay exactly as constructed.
+//
+// Tooltips: with no ToolTipper binding and a canvas provided, hovering a
+// button whose label is HIDDEN (compressed away, or empty at construction)
+// pops up the description (name fallback) after a 2 s dwell; the popup is
+// clamped to the window top. A ToolTipper binding instead receives the
+// description on MouseIn and "" on MouseOut, and no popup is built at all.
+//
+// Ownership/lifecycle: Fyne v2.7 never disposes widgets, so Dispose (safe to
+// call multiple times, from any goroutine) is the author's tool: it
+// unsubscribes from the refresher and frees the owned subtree (label, popup,
+// tooltip entry). Buttons built by Ribbon/MiniWidget/menus are owned by those
+// parents — do NOT dispose them yourself; call Dispose only on buttons you
+// detach for good.
 type FlexButton struct {
 	widget.DisableableWidget
 
@@ -60,6 +86,9 @@ type FlexButton struct {
 	mBackground *canvas.Rectangle
 	mContainer  *fyne.Container
 
+	// OnTapped fires on a left click unless the button is disabled; the
+	// argument is the CURRENT state value. May be nil (the tap animation
+	// still plays). Assignable after construction.
 	OnTapped func(int)
 
 	tapAnim *fyne.Animation
@@ -71,32 +100,41 @@ type FlexButton struct {
 	disposed     atomic.Bool                   // set by Dispose; see Dispose
 	tooltipProbe atomic.Pointer[chan struct{}] // test-only sync hook, see showTooltip
 
+	// ToolTipper routes hover descriptions to a binding (the status-bar
+	// pattern) and suppresses the built-in hover popup entirely; setting it
+	// after construction has no effect on the popup, which is decided at
+	// build time. See the type doc.
 	ToolTipper binding.String
 }
 
-/*
-NewFlexButton is the factory function for FlexButton object
-
-it requires the following inputs:
-- text: The button text.
-- images: An array of images to be displayed on the button. Each image is specified as an object that satisfies the fyne.Resource interface.
-- isTextAndIconLaidHorizontal: A boolean to determine whether the text and the image are laid out horizontally. If true, the text and image are placed side by side; otherwise, they are stacked vertically.
-- compressText: A boolean to determine whether the text must be displayed. If true and FlexButton container size is not big enough, text is omitted. This implies that MinSize() of the FlexButton is the size of the image only
-- isImagePadded: A boolean to determine whether the image is padded. If true, padding is added around the image within the button's bounds.
-- hasMoreIcon: A boolean to determine whether the button has a "more" icon. If true, a "more" icon is displayed side or below the button to indicate the presence of additional functionality or content.
-- isMoreIconBelow: A boolean to determine the placement of the "more" icon. If true, the "more" icon is placed below the button content.
-- fullHeight: The full height of the button. For text and image laid out vertically with compressText=false, this is the image height + text height. On other cases it is the image height only
-- textHeight: The height of the button text. The combination of fullHeight, textHeight and compressText define the FlexButton MinSize() and layout
-- mCanvas: The fyne.Canvas where the button is rendered.
-- onTapped: The function to be called when the button is tapped. OnTapped requires an int as input, which is the state of the button when OnTapped is called
-- texter: A binding that determines the text displayed on the button.
-- disabler: A binding that determines whether the button is disabled.
-- hider: A binding that determines whether the button is visible.
-- stater: A binding that determines the state of the button.
-- toolTipper: A binding that determines the tooltip text for the button.
-Returns:
-- A pointer to the created FlexButton instance.
-*/
+// NewFlexButton builds a standalone FlexButton.
+//
+//	text: button label; "" builds an image-only button and also skips the
+//	  tooltip popup (the popup content is fixed at construction).
+//	images: one resource per integer state; images[state] is the visible icon.
+//	isTextAndIconLaidHorizontal: lay the text beside (true) or below (false)
+//	  the icon.
+//	hideText: when true the label is dropped as soon as the space is tight
+//	  (GiveUpLast* layout) — a hidden label is exactly what arms the hover
+//	  popup, and the label then contributes nothing to MinSize().
+//	isImagePadded: pad the icon stack inside the button bounds.
+//	hasMoreIcon: add a "more" indicator (MenuExpandIcon when horizontal,
+//	  MenuDropDownIcon when below).
+//	isMoreIconBelow: place that indicator below the content instead of beside
+//	  it, and charge it its own textHeight of the full height.
+//	fullHeight: total button height; with vertical, non-hidden text this
+//	  splits into image (fullHeight-textHeight) + text (textHeight).
+//	textHeight: text height and the "more" icon's nominal height.
+//	mCanvas: canvas that hosts the hover popup; nil means no popup.
+//	onTapped: callback receiving the state at tap time; may be nil.
+//	refresher: data view kept in sync (normally an *ActionItem); nil builds a
+//	  fully static button.
+//	toolTipper: hover descriptions are written to this binding instead of a
+//	  popup; may be nil.
+//
+// Panics if text is "" AND images is empty. MinSize() is layout-derived; see
+// MinSize. The returned button is caller-owned: Dispose it when detached for
+// good.
 func NewFlexButton(text string, images []fyne.Resource, isTextAndIconLaidHorizontal bool, hideText bool, isImagePadded bool, hasMoreIcon bool, isMoreIconBelow bool, fullHeight float32, textHeight float32, mCanvas fyne.Canvas, onTapped func(int), refresher FlexButtonRefresher, toolTipper binding.String) *FlexButton {
 	t := &FlexButton{
 		mBackground:        canvas.NewRectangle(theme.Color(theme.ColorNameButton)),
@@ -332,6 +370,18 @@ func (t *FlexButton) Dispose() {
 	}
 }
 
+// NewFlexButtonFromActionItem builds a FlexButton fully driven by item: the
+// label is the item's name, text compression follows the item (compressText =
+// !item.showName), the icons are the item's resources, and the button
+// subscribes to the item at the end of construction — later
+// SetName/SetDescription/SetState/Disable/Hide calls update the button in
+// place from any goroutine. The layout, height, canvas and toolTipper
+// parameters behave exactly as in NewFlexButton.
+//
+// Unlike NewFlexButton, a nameless/iconless item does NOT panic: the label
+// always exists and the data path fills it in later. Panics with a clear
+// message if item itself is nil. The caller owns the button unless a Ribbon,
+// menu or MiniWidget built it (those dispose their own trees).
 func NewFlexButtonFromActionItem(item *ActionItem, isTextAndIconLaidHorizontal bool, isImagePadded bool, hasMoreIcon bool, isMoreIconBelow bool, fullHeight float32, textHeight float32, mCanvas fyne.Canvas, toolTipper binding.String) *FlexButton {
 	if item == nil {
 		logutil.Error("flexbutton", "NewFlexButtonFromActionItem called with nil item")
@@ -494,10 +544,18 @@ func NewFlexButtonFromActionItem(item *ActionItem, isTextAndIconLaidHorizontal b
 	return t
 }
 
+// CreateRenderer implements fyne.Widget: a stack of background, tap-fade
+// rectangle and the icon/text/indicator content tree.
 func (t *FlexButton) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(t.mContainer)
 }
 
+// MinSize returns the layout-derived minimum size: the icon-stack floor, plus
+// the label width when the text is shown (added beside, maxed when stacked),
+// plus the "more" indicator (added beside, maxed when below); the height is
+// the fullHeight given at construction. When hideText is set the label never
+// contributes. Renames recompute the width from settled geometry — it neither
+// accumulates nor sticks to the widest-ever name (P0-5).
 func (t *FlexButton) MinSize() fyne.Size {
 	return t.mSize
 }
@@ -588,6 +646,10 @@ var (
 	_ desktop.Hoverable = (*FlexButton)(nil)
 )
 
+// Tapped implements fyne.Tappable: on a left click it cancels any armed
+// tooltip, then — unless disabled — fires OnTapped with the current state and
+// replays the tap fade. v2.7.4 dispatches left clicks ONLY through this
+// method (desktop.Mouseable/MouseClicked never fire here).
 func (t *FlexButton) Tapped(*fyne.PointEvent) {
 	if t.disposed.Load() {
 		return
@@ -605,6 +667,10 @@ func (t *FlexButton) Tapped(*fyne.PointEvent) {
 	}
 }
 
+// MouseIn implements desktop.Hoverable: tints the background with the hover
+// color (plain disabled color when disabled) and, when a ToolTipper binding
+// is set, writes the description into it (the name when the description is
+// empty).
 func (t *FlexButton) MouseIn(*desktop.MouseEvent) {
 	if t.disposed.Load() {
 		return
@@ -625,6 +691,12 @@ func (t *FlexButton) MouseIn(*desktop.MouseEvent) {
 	}
 }
 
+// MouseMoved implements desktop.Hoverable: (re-)arms the tooltip countdown —
+// but only for popup-path buttons whose LABEL IS CURRENTLY HIDDEN (compressed
+// away at a tight size), and never while a popup is showing. Buttons with a
+// visible label, or with a ToolTipper binding, never arm a popup. Hover
+// dispatch requires the full desktop.Hoverable set (MouseIn/MouseMoved/
+// MouseOut), which this widget implements.
 func (t *FlexButton) MouseMoved(me *desktop.MouseEvent) {
 	if t.disposed.Load() || t.mPopUp == nil {
 		return
@@ -634,6 +706,9 @@ func (t *FlexButton) MouseMoved(me *desktop.MouseEvent) {
 	}
 }
 
+// MouseOut implements desktop.Hoverable: restores the background (button or
+// disabled color), cancels the armed countdown, hides any shown popup and
+// clears the ToolTipper binding.
 func (t *FlexButton) MouseOut() {
 	if t.disposed.Load() {
 		return
@@ -655,6 +730,10 @@ func (t *FlexButton) MouseOut() {
 	}
 }
 
+// SetMinSize re-floors the minimum size of the ICON images only — it does NOT
+// change the widget's own layout-driven MinSize() (which derives from settled
+// geometry) and does not repaint. Its scope is a known wart pending an owner
+// decision; for sizing the button itself use the constructor's fullHeight.
 func (t *FlexButton) SetMinSize(size fyne.Size) {
 	for _, o := range t.mPrimImage {
 		o.SetMinSize(size)
