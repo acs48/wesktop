@@ -706,6 +706,7 @@ func (t *FlexButton) applyData() {
 
 	nameChanged := false
 	if t.mTextLabel != nil && t.mTextLabel.fullText != tx {
+		logutil.Debug("flexbutton", "renamed %q -> %q", t.mTextLabel.fullText, tx)
 		t.mTextLabel.SetText(tx)
 		t.updateMinSizeWidth()
 		nameChanged = true
@@ -729,10 +730,14 @@ func (t *FlexButton) applyData() {
 		}
 	}
 
+	wasDisabled := t.Disabled()
 	if t.refresher.IsDisabled() {
 		t.Disable()
 	} else {
 		t.Enable()
+	}
+	if wasDisabled != t.Disabled() {
+		logutil.Debug("flexbutton", "disabled=%v for %q", t.Disabled(), t.mTextString)
 	}
 
 	wasVisible := t.Visible()
@@ -740,6 +745,9 @@ func (t *FlexButton) applyData() {
 		t.Hide()
 	} else {
 		t.Show()
+	}
+	if wasVisible != t.Visible() {
+		logutil.Debug("flexbutton", "visible=%v for %q", t.Visible(), t.mTextString)
 	}
 	if !wasVisible && t.Visible() {
 		// v2.7.4 asymmetry: BaseWidget.Show() only flips the flag and calls
@@ -751,6 +759,7 @@ func (t *FlexButton) applyData() {
 
 	stateChanged := false
 	if mi := t.refresher.GetState(); mi != t.mState {
+		logutil.Debug("flexbutton", "state %d -> %d for %q", t.mState, mi, t.mTextString)
 		t.mState = mi
 		stateChanged = true
 	}
