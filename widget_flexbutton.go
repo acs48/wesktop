@@ -165,19 +165,6 @@ func NewFlexButton(text string, images []fyne.Resource, isTextAndIconLaidHorizon
 
 	if text != "" {
 		t.mTextLabel = NewSizableLabel(text, t.mTextSize, true, true, theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{Bold: true}, mCanvas)
-		txtSz := t.mTextLabel.MinSize()
-
-		if isTextAndIconLaidHorizontal {
-			if !hideText {
-				t.mSize.Width += txtSz.Width
-			}
-		} else {
-			if !hideText {
-				if txtSz.Width > t.mSize.Width {
-					t.mSize.Width = txtSz.Width
-				}
-			}
-		}
 	}
 
 	var mItm *fyne.Container
@@ -236,13 +223,13 @@ func NewFlexButton(text string, images []fyne.Resource, isTextAndIconLaidHorizon
 		t.mSideImage.FillMode = canvas.ImageFillOriginal
 		t.mSideImage.ScaleMode = canvas.ImageScaleSmooth
 		t.mSideImage.SetMinSize(fyne.NewSize(t.mTextSize*t.mSideImage.Aspect(), t.mTextSize))
+		// v2.7.4: a FillOriginal image adopts its resource's native MinSize
+		// on Refresh — settle that once here so updateMinSizeWidth (which
+		// uses MinSize().Width) sees the laid-out value at construction.
+		t.mSideImage.Refresh()
 		if isMoreIconBelow {
-			if t.mTextSize*t.mSideImage.Aspect() > t.mSize.Width {
-				t.mSize.Width = t.mTextSize * t.mSideImage.Aspect()
-			}
 			mItm2 = container.New(&ExpandingFirstUnpaddedVBox{}, mItm, container.New(&StackFixedRatioUnpadded{}, t.mSideImage))
 		} else {
-			t.mSize.Width += t.mTextSize * t.mSideImage.Aspect()
 			mItm2 = container.New(&ExpandingFirstUnpaddedHBox{}, mItm, container.New(&StackFixedRatioUnpadded{}, t.mSideImage))
 		}
 	} else {
@@ -258,7 +245,21 @@ func NewFlexButton(text string, images []fyne.Resource, isTextAndIconLaidHorizon
 		}
 	}
 
+	// One convergence Refresh pass (v2.7.4 canvas objects settle MinSize and
+	// label font metrics only on their first Refresh), then derive
+	// mSize.Width from the settled geometry: this keeps the constructor and
+	// NewDataReader on one formula (P0-5) instead of the old pre-settled,
+	// per-path variants that renamed into layout jumps.
+	if t.mTextLabel != nil {
+		t.mTextLabel.Refresh()
+	}
+	if t.mPopUp != nil {
+		t.mPopUp.Refresh()
+	}
+
 	t.NewDataReader()
+	t.Refresh()
+	t.updateMinSizeWidth()
 
 	return t
 }
@@ -279,6 +280,13 @@ func (t *FlexButton) showTooltip(p fyne.Position) {
 	}
 	nPos := fyne.NewPos(p.X, p.Y)
 	nPos.Y -= t.mPopUp.MinSize().Height
+	abs := fyne.CurrentApp().Driver().AbsolutePositionForObject(t)
+	if abs.Y+nPos.Y < 0 {
+		// Fyne's popUp renderer only clamps bottom/right: a popup anchored
+		// above a widget at the window top would clip off it — pin it to the
+		// canvas top (same documented Y≥0 behavior as SizableLabel's popup).
+		nPos.Y = -abs.Y
+	}
 	t.mPopUp.ShowAtRelativePosition(nPos, t)
 	if probe := t.tooltipProbe.Load(); probe != nil {
 		select {
@@ -373,23 +381,15 @@ func NewFlexButtonFromActionItem(item *ActionItem, isTextAndIconLaidHorizontal b
 		if imMinSize.Height <= 0 {
 			t.mPrimImage[i].Hide()
 		}
+		if i == t.mState {
+			t.mPrimImage[i].Show()
+		} else {
+			t.mPrimImage[i].Hide()
+		}
 	}
 	t.imageMaxMinSize = t.mSize
 
 	t.mTextLabel = NewSizableLabel(t.mTextString, t.mTextSize, false, true, theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{Bold: true}, mCanvas)
-	txtSz := t.mTextLabel.MinSize()
-
-	if isTextAndIconLaidHorizontal {
-		if !t.compressText {
-			t.mSize.Width += txtSz.Width
-		}
-	} else {
-		if !t.compressText {
-			if txtSz.Width > t.mSize.Width {
-				t.mSize.Width = txtSz.Width
-			}
-		}
-	}
 
 	var mItm *fyne.Container
 	var innerLayout, outerLayout fyne.Layout
@@ -447,13 +447,11 @@ func NewFlexButtonFromActionItem(item *ActionItem, isTextAndIconLaidHorizontal b
 		t.mSideImage.FillMode = canvas.ImageFillOriginal
 		t.mSideImage.ScaleMode = canvas.ImageScaleSmooth
 		t.mSideImage.SetMinSize(fyne.NewSize(t.mTextSize*t.mSideImage.Aspect(), t.mTextSize))
+		// Settle the FillOriginal native MinSize once (see NewFlexButton).
+		t.mSideImage.Refresh()
 		if isMoreIconBelow {
-			if t.mTextSize*t.mSideImage.Aspect() > t.mSize.Width {
-				t.mSize.Width = t.mTextSize * t.mSideImage.Aspect()
-			}
 			mItm2 = container.New(&ExpandingFirstUnpaddedVBox{}, mItm, container.New(&StackFixedRatioUnpadded{}, t.mSideImage))
 		} else {
-			t.mSize.Width += t.mTextSize * t.mSideImage.Aspect()
 			mItm2 = container.New(&ExpandingFirstUnpaddedHBox{}, mItm, container.New(&StackFixedRatioUnpadded{}, t.mSideImage))
 		}
 	} else {
@@ -471,8 +469,18 @@ func NewFlexButtonFromActionItem(item *ActionItem, isTextAndIconLaidHorizontal b
 		t.mPopUp.Hide()
 	}
 
+	// First-Refresh convergence + settled-geometry MinSize (see NewFlexButton).
+	if t.mTextLabel != nil {
+		t.mTextLabel.Refresh()
+	}
+	if t.mPopUp != nil {
+		t.mPopUp.Refresh()
+	}
+
 	item.AddListener(t)
 	t.NewDataReader()
+	t.Refresh()
+	t.updateMinSizeWidth()
 
 	return t
 }
@@ -485,44 +493,78 @@ func (t *FlexButton) MinSize() fyne.Size {
 	return t.mSize
 }
 
-func (t *FlexButton) Refresh() {
-	if t.mSideImage != nil {
-		t.mSideImage.Refresh()
-	}
-
-	if !t.Disabled() {
-		t.mBackground.FillColor = theme.Color(theme.ColorNameButton)
-	} else {
-		t.mBackground.FillColor = theme.Color(theme.ColorNameDisabled)
-	}
-	t.mBackground.Refresh()
-
-	for i, o := range t.mPrimImage {
-		if i == t.mState {
-			o.Show()
-		} else {
-			o.Hide()
+// updateMinSizeWidth re-derives mSize.Width from the settled geometry: the
+// image-stack floor plus, when the text is shown, the label's current width
+// (added beside it, maxed when stacked), plus the "more" icon (added beside,
+// maxed below). This is the ONE formula — both constructors and NewDataReader
+// call it, so renames stay on it instead of accumulating (P0-5).
+func (t *FlexButton) updateMinSizeWidth() {
+	w := t.imageMaxMinSize.Width
+	if t.mTextLabel != nil && !t.compressText {
+		txtW := t.mTextLabel.MinSize().Width
+		if t.textIconHorizontal {
+			w += txtW
+		} else if txtW > w {
+			w = txtW
 		}
 	}
+	if t.hasMoreIcon && t.mSideImage != nil {
+		sideW := t.mSideImage.MinSize().Width
+		if t.isMoreIconBelow {
+			if sideW > w {
+				w = sideW
+			}
+		} else {
+			w += sideW
+		}
+	}
+	t.mSize.Width = w
+}
+
+// Refresh re-reads the theme (this composite repaints live on theme
+// switches — see the theme-capture contract) and propagates state to the
+// children. Every child repaint is gated on an actual change: v2.7.4 canvas
+// objects repaint on Hide/Refresh even when nothing moved, so unguarded calls
+// here turned every bound publish into a repaint storm (P0-5).
+func (t *FlexButton) Refresh() {
+	bgColor := theme.Color(theme.ColorNameButton)
+	if t.Disabled() {
+		bgColor = theme.Color(theme.ColorNameDisabled)
+	}
+	if !colorsEqual(t.mBackground.FillColor, bgColor) {
+		t.mBackground.FillColor = bgColor
+		t.mBackground.Refresh()
+	}
 
 	for i, o := range t.mPrimImage {
-		if i == t.mState {
-			o.Show()
-		} else {
-			o.Hide()
+		if want := i == t.mState; o.Visible() != want {
+			if want {
+				o.Show()
+			} else {
+				o.Hide()
+			}
 		}
 	}
 
 	if t.mTextLabel != nil {
-		//t.mTextLabel.mBackgroundColor = theme.ButtonColor()
-		t.mTextLabel.mTextColor = theme.Color(theme.ColorNameForeground)
-		t.mTextLabel.Refresh()
+		if fg := theme.Color(theme.ColorNameForeground); !colorsEqual(t.mTextLabel.mTextColor, fg) {
+			t.mTextLabel.mTextColor = fg
+			t.mTextLabel.Refresh()
+		}
 	}
 	if t.mPopUp != nil {
-		t.mPupLbl.mTextColor = theme.Color(theme.ColorNameForeground)
-		t.mPopUp.Refresh()
+		fg := theme.Color(theme.ColorNameForeground)
+		colorChanged := !colorsEqual(t.mPupLbl.mTextColor, fg)
+		if colorChanged {
+			t.mPupLbl.mTextColor = fg
+		}
+		// A visible popup must re-layout when its content text changed;
+		// a hidden one only needs the repaint when its color actually moved
+		// (it re-lays out on Show anyway).
+		if colorChanged || t.mPopUp.Visible() {
+			t.mPopUp.Refresh()
+		}
 	}
-
 }
 
 var (
@@ -603,6 +645,17 @@ func (t *FlexButton) SetMinSize(size fyne.Size) {
 	}
 }
 
+// colorsEqual compares two colors by their 8-bit RGBA components so repaint
+// gates can treat distinct-but-identical theme color instances as equal.
+func colorsEqual(a, b color.Color) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	r1, g1, b1, a1 := ToNRGBA(a)
+	r2, g2, b2, a2 := ToNRGBA(b)
+	return r1 == r2 && g1 == g2 && b1 == b2 && a1 == a2
+}
+
 func newButtonTapAnimation(bg *canvas.Rectangle, w fyne.Widget) *fyne.Animation {
 	return fyne.NewAnimation(canvas.DurationStandard, func(done float32) {
 		mid := w.Size().Width / 2
@@ -631,40 +684,16 @@ func (t *FlexButton) NewDataReader() bool {
 	tx := t.refresher.GetName()
 	t.mTextString = tx
 
-	if t.mTextLabel != nil {
-		if t.mTextLabel.fullText != tx {
-			t.mTextLabel.SetText(tx)
-			txtSz := t.mTextLabel.MinSize()
-
-			if t.textIconHorizontal {
-				if !t.compressText {
-					t.mSize.Width = t.imageMaxMinSize.Width + txtSz.Width
-				}
-			} else {
-				if !t.compressText {
-					if txtSz.Width > t.imageMaxMinSize.Width {
-						t.mSize.Width = txtSz.Width
-					}
-				}
-			}
-			if t.hasMoreIcon {
-				if t.mSideImage != nil {
-					sideImSize := t.mSideImage.MinSize()
-					if t.isMoreIconBelow {
-						if sideImSize.Width+theme.Padding()*2. > t.mSize.Width {
-							t.mSize.Width = sideImSize.Width + theme.Padding()*2.
-						}
-					} else {
-						t.mSize.Width += sideImSize.Width + theme.Padding()*2.
-					}
-				}
-			}
-			//t.Refresh()
-		}
+	nameChanged := false
+	if t.mTextLabel != nil && t.mTextLabel.fullText != tx {
+		t.mTextLabel.SetText(tx)
+		t.updateMinSizeWidth()
+		nameChanged = true
 	}
 
 	t.mDescriptionString = t.refresher.GetDescription()
 
+	descChanged := false
 	if t.mPupLbl != nil {
 		description := t.mDescriptionString
 		if description == "" {
@@ -674,27 +703,36 @@ func (t *FlexButton) NewDataReader() bool {
 		// SetText keeps fullText — the renderer's source of truth since the
 		// Refresh→Layout restructure — in sync; a direct mText.Text write
 		// would be reverted by the next layout pass.
-		t.mPupLbl.SetText(description)
+		if t.mPupLbl.GetText() != description {
+			t.mPupLbl.SetText(description)
+			descChanged = true
+		}
 	}
 
-	mb := t.refresher.IsDisabled()
-	if mb {
+	if t.refresher.IsDisabled() {
 		t.Disable()
 	} else {
 		t.Enable()
 	}
 
-	mb = t.refresher.IsHidden()
-	if mb {
+	if t.refresher.IsHidden() {
 		t.Hide()
 	} else {
 		t.Show()
 	}
 
-	mi := t.refresher.GetState()
-	t.mState = mi
+	stateChanged := false
+	if mi := t.refresher.GetState(); mi != t.mState {
+		t.mState = mi
+		stateChanged = true
+	}
 
-	t.Refresh()
+	// Disable/Enable/Hide/Show already refresh on actual transitions; the
+	// full repaint here only follows real text/state changes so a publish
+	// that changes nothing stays inert (P0-5).
+	if nameChanged || descChanged || stateChanged {
+		t.Refresh()
+	}
 
 	return t.IsListening()
 }
