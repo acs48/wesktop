@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/data/binding"
 	"fyne.io/fyne/v2/theme"
@@ -19,22 +20,31 @@ import (
 )
 
 /*
-Ribbon is a simplified ribbon-style toolbar widget that automatically structures
-itself based on the hierarchy of an ActionItem2.
+Ribbon is a ribbon-style toolbar widget that rebuilds its layout from the
+hierarchy of an ActionItem: every root sub-action becomes a MiniWidget group,
+whose children render as FlexButtons, stacked sub-groups or popup-submenu
+buttons depending on the 'lines'/'cols' thresholds. Overflow uses
+container.NewHScroll (via GetTabItem) instead of a custom renderer, and
+DataListenerBase is embedded for lifecycle management.
 
-The Ribbon uses container.NewHScroll for overflow handling instead of complex
-custom renderers, and embeds DataListenerBase for simplified lifecycle management.
+# Model
 
-# Architecture
+The Ribbon listens to the ROOT item only (publisher-listener pattern):
 
-The Ribbon follows a publisher-listener pattern:
-  - It registers as a listener to the root ActionItem2
-  - When NewDataAvailable() is called on the root, the Ribbon rebuilds its entire content
-  - This ensures the UI always reflects the current state of the action hierarchy
+  - Property changes on any item (SetName, SetState, Disable, Hide, Minimize,
+    SetDescription) update the MiniWidgets/FlexButtons bound to THAT item in
+    place — those widgets keep their own listeners.
+  - Structural changes require a publish on the ROOT: the Ribbon then rebuilds
+    the entire bar and disposes the outgoing subtree (MiniWidgets, FlexButtons,
+    submenu menus), so nothing accumulates across rebuilds. Call
+    SetActions/AppendActions on any item, then rootItem.NewDataAvaliable()
+    (legacy spelling — keep it). Rebuild-per-root-publish is the model: a deep
+    mutation + root publish keeps the root's child pointers equal, so the
+    Ribbon cannot and must not diff-skip it.
 
 # Layer Structure
 
-The Ribbon renders ActionItem2 hierarchies with automatic layout decisions:
+The Ribbon renders ActionItem hierarchies with automatic layout decisions:
 
   - Layer 1: Top-level items rendered as MiniWidgets in a horizontal layout
   - Layer 2: Container items rendered as vertical subgroups within MiniWidgets
@@ -46,17 +56,47 @@ The 'lines' and 'cols' parameters control when items switch to popup menus:
   - If sub-actions exceed 'lines', use popup menu
   - If sub-actions exceed 'cols' at layer 4, use popup menu
 
+A root with nil subActions renders the ROOT itself as the single group; an
+explicitly empty (non-nil) slice renders nothing.
+
+# Threading
+
+ActionItem setters publish on the CALLER's goroutine, so a root publish is
+safe from any goroutine: NewDataReader marshals the whole rebuild through
+fyne.Do (never DoAndWait — see the dataconnector package contract) and
+COALESCES bursts — at most one rebuild is queued. The rebuild — widget
+construction AND teardown of the outgoing subtree (Dispose chains, tooltip
+popups, overlays) — therefore always runs on the UI goroutine. A rebuild
+queued before Dispose is inert.
+
+# Ownership
+
+The Ribbon owns and disposes everything buildContent builds: its MiniWidget
+groups (with the content installed via SetContent) and the ActionableMenu
+submenu trees. A disposed Ribbon never rebuilds again, even if the shared item
+keeps publishing. Call Dispose() when the ribbon is detached for good; it must
+run on the UI goroutine.
+
+# Popups and tab title
+
+Submenu buttons open a widget.PopUpMenu on the ribbon's canvas; the Ribbon
+tracks the open popup and hides it on the next submenu show, on every rebuild
+and on Dispose, so stale popups never outlive their menu tree. GetTabItem
+exposes the Ribbon's container.TabItem for a Tabs container; a root rename
+updates its Text on rebuild, but the parent Tabs header repaints only on its
+own next refresh (the Ribbon holds no Tabs reference).
+
 # Usage
 
 To create a Ribbon:
 
 ```go
 // Create action hierarchy
-rootItem := NewActionItem2("File", "File operations", false, false,
+rootItem := NewActionItem("File", "File operations", false, false,
 
-	[]fyne.Resource{theme.FileApplicationIcon()}, false, false, false, 0, nil, []*ActionItem2{
-		NewActionItem2("New", "Create new", true, false, []fyne.Resource{theme.DocumentIcon()}, false, false, false, 0, func(i int) {}, nil),
-		NewActionItem2("Open", "Open file", true, false, []fyne.Resource{theme.FolderOpenIcon()}, false, false, false, 0, func(i int) {}, nil),
+	[]fyne.Resource{theme.FileApplicationIcon()}, false, false, false, 0, nil, []*ActionItem{
+		NewActionItem("New", "Create new", true, false, []fyne.Resource{theme.DocumentIcon()}, false, false, false, 0, func(i int) {}, nil),
+		NewActionItem("Open", "Open file", true, false, []fyne.Resource{theme.FolderOpenIcon()}, false, false, false, 0, func(i int) {}, nil),
 	})
 
 // Create ribbon
@@ -68,16 +108,19 @@ window.SetContent(container.NewBorder(ribbon, nil, nil, nil, mainContent))
 
 # Dynamic Updates
 
-  - Property changes (state, hidden, disabled): Automatically propagate via setter methods
-  - Structural changes (add/remove actions): Call rootItem.NewDataAvailable() for full rebuild
-  - When done: Call ribbon.Dispose() to release resources and stop listening
+  - Property changes (state, hidden, disabled): propagate automatically via the
+    setter on the item, updating the bound widgets in place
+  - Structural changes (add/remove actions): call rootItem.NewDataAvaliable()
+    for the full rebuild (safe from any goroutine)
+  - When done: call ribbon.Dispose() to release resources and stop listening
 */
 type Ribbon struct {
 	widget.BaseWidget
 
 	dataconnector.DataListenerBase
-	item     *ActionItem
-	disposed atomic.Bool // set by Dispose; a disposed ribbon never rebuilds
+	item           *ActionItem
+	disposed       atomic.Bool // set by Dispose; a disposed ribbon never rebuilds
+	rebuildPending atomic.Bool // coalesces queued rebuilds; see NewDataReader
 
 	maxSize, headerSize float32
 	lines, cols         int
@@ -86,25 +129,34 @@ type Ribbon struct {
 
 	menus []*ActionableMenu // submenu trees built by buildContent, disposed on content teardown
 
+	// livePopup is the submenu popup currently tracked by the ribbon (nil when
+	// none). UI-goroutine-only state, like the rest of the widget: tap dispatch
+	// and the marshalled rebuild share it.
+	livePopup *widget.PopUpMenu
+
 	tabItem container.TabItem
 
 	toolTipper binding.String
 	window     fyne.Window
 }
 
-// NewRibbonFromActionItem creates a new Ribbon widget from an ActionItem2.
+// NewRibbonFromActionItem creates a Ribbon bound to the root ActionItem and
+// builds its initial content. maxSize is the vertical budget handed to
+// stacked sub-groups, headerSize the header/text height, and lines/cols the
+// thresholds at which items switch to popup submenus (see the Ribbon type doc
+// for the layering model). toolTipper is an optional status-bar binding —
+// pass nil for the 2 s hover popup path. w provides the canvas for popups and
+// tooltips: it may be nil ONLY when item is nil (the inert ribbon renders
+// nothing); with an item it panics with a clear guard message.
 //
-// Parameters:
-//   - item: The root ActionItem2 containing all ribbon actions
-//   - maxSize: Maximum height of the ribbon content area
-//   - headerSize: Height of button headers
-//   - lines: Maximum number of items before switching to popup menu (vertical threshold)
-//   - cols: Maximum number of items before switching to popup menu (horizontal threshold)
-//   - toolTipper: Optional binding.String for tooltips (nil for popup tooltips)
-//   - w: The Fyne window for canvas access
-//
-// Returns a new Ribbon instance.
+// The listener registration happens at the END of construction, so a
+// concurrent publish can never interleave a rebuild with the initial build.
+// A nil item yields an empty, inert ribbon (documented no-panic contract).
 func NewRibbonFromActionItem(item *ActionItem, maxSize, headerSize float32, lines, cols int, toolTipper binding.String, w fyne.Window) *Ribbon {
+	if item != nil && w == nil {
+		logutil.Error("ribbon", "NewRibbonFromActionItem called with non-nil item and nil window")
+		panic("wesktop: NewRibbonFromActionItem requires a non-nil window when item is non-nil")
+	}
 	rib := &Ribbon{
 		item:       item,
 		maxSize:    maxSize,
@@ -120,7 +172,6 @@ func NewRibbonFromActionItem(item *ActionItem, maxSize, headerSize float32, line
 
 	name := ""
 	if item != nil {
-		item.AddListener(rib)
 		name = item.name
 	} else {
 		logutil.Debug("ribbon", "nil root ActionItem: ribbon starts empty and inert")
@@ -130,6 +181,17 @@ func NewRibbonFromActionItem(item *ActionItem, maxSize, headerSize float32, line
 
 	rib.tabItem = *container.NewTabItem(name, container.NewHScroll(rib.container))
 
+	if item != nil {
+		// Register last: the initial build above already reflects the item, and
+		// a publish landing mid-construction must not run a second buildContent
+		// against the half-built widget (MiniWidget P0-6 constructor ordering).
+		item.AddListener(rib)
+	} else {
+		// Inert parity with the MiniWidget nil-refresher tail (F7): without a
+		// publisher this listener is dead from birth.
+		rib.StopListening()
+	}
+
 	return rib
 }
 
@@ -138,11 +200,13 @@ func (rib *Ribbon) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(rib.container)
 }
 
-// buildContent reconstructs the ribbon content from the current ActionItem2 state.
-// The previously built subtree is disposed first: Fyne v2.7 never disposes
-// widgets on removal, and every rebuild would otherwise leave the old
-// MiniWidget/FlexButton trees and their ActionableMenu submenus registered
-// as listeners on the shared ActionItem forever.
+// buildContent reconstructs the ribbon content from the current ActionItem
+// state. The previously built subtree is disposed first: Fyne v2.7 never
+// disposes widgets on removal, and every rebuild would otherwise leave the old
+// MiniWidget/FlexButton trees and their ActionableMenu submenus registered as
+// listeners on the shared ActionItem forever. UI-goroutine-only: the
+// constructor calls it directly, afterwards it runs exclusively from
+// applyRebuild (behind the fyne.Do boundary).
 func (rib *Ribbon) buildContent() {
 	if rib.item == nil {
 		return
@@ -158,11 +222,17 @@ func (rib *Ribbon) buildContent() {
 	}
 }
 
-// disposeContent disposes the live ribbon content subtree, disposes the
-// submenu menu trees built with it (their menu items register as listeners on
-// the shared ActionItems but the menus themselves live only in OnTapped
-// closures, outside the container), and empties the content container.
+// disposeContent disposes the live ribbon content subtree, dismisses any
+// submenu popup still open (its menu belongs to the outgoing generation),
+// disposes the submenu menu trees built with it (their menu items register as
+// listeners on the shared ActionItems but the menus themselves live only in
+// OnTapped closures, outside the container), and empties the content
+// container. UI-goroutine-only.
 func (rib *Ribbon) disposeContent() {
+	if rib.livePopup != nil {
+		rib.livePopup.Hide()
+		rib.livePopup = nil
+	}
 	nObj, nMenu := len(rib.container.Objects), len(rib.menus)
 	if nObj > 0 || nMenu > 0 {
 		logutil.Debug("ribbon", "tearing down content: %d widget(s), %d submenu menu(s) disposed", nObj, nMenu)
@@ -185,9 +255,38 @@ func (rib *Ribbon) newSubmenuActionableMenu(item *ActionItem) *ActionableMenu {
 	return am
 }
 
-// NewDataReader implements the DataListener interface.
-// Called when the publisher (ActionItem2) has new data available.
-// Returns false if the listener should be removed (not listening anymore).
+// showSubmenu displays sMenu as a popup anchored at rel (relative to anchor)
+// on the ribbon canvas, replacing any popup the ribbon still tracks so the
+// bar never accumulates overlays. UI-goroutine-only: it is called from
+// FlexButton.OnTapped (tap dispatch) and shares livePopup with the rebuild
+// path (which hides the tracked popup via disposeContent).
+func (rib *Ribbon) showSubmenu(sMenu *fyne.Menu, anchor fyne.CanvasObject, rel fyne.Position) {
+	if rib.livePopup != nil {
+		rib.livePopup.Hide()
+	}
+	p := widget.NewPopUpMenu(sMenu, rib.window.Canvas())
+	rib.livePopup = p
+	dismiss := p.OnDismiss // set by NewPopUpMenu — hides the popup
+	p.OnDismiss = func() {
+		if rib.livePopup == p {
+			rib.livePopup = nil
+		}
+		if dismiss != nil {
+			dismiss()
+		}
+	}
+	p.ShowAtRelativePosition(rel, anchor)
+}
+
+// NewDataReader implements the DataListener interface. It runs on WHATEVER
+// goroutine published NewDataAvaliable() (ActionItem setters are unguarded),
+// so the entire rebuild is marshalled through fyne.Do — never DoAndWait, see
+// the dataconnector package contract. Rapid root publishes COALESCE (the
+// rebuildPending flag, Swap before Do, cleared at the TOP of the closure):
+// at most one rebuild is queued and a burst settles into a single rebuild.
+// The liveness answer stays synchronous for the publisher's dead-listener
+// sweep (P0-6 pattern); the queued closure re-checks disposal, so a rebuild
+// enqueued before Dispose is inert.
 func (rib *Ribbon) NewDataReader() bool {
 	if rib.item == nil {
 		rib.StopListening()
@@ -197,11 +296,32 @@ func (rib *Ribbon) NewDataReader() bool {
 		logutil.Debug("ribbon", "notification received after Dispose — rebuild skipped")
 		return false
 	}
+	if !rib.rebuildPending.Swap(true) {
+		fyne.Do(rib.applyRebuild)
+	}
+	return rib.IsListening()
+}
 
+// applyRebuild is the coalesced UI-goroutine half of a root publish: rebuild,
+// sync the tab title, then invalidate the bar. Container Add/RemoveAll repaint
+// nothing upward (v2.7.4), so a shrink would ghost the removed groups and a
+// grown bar would not reflow its ancestors: the canvas.Refresh pair is the
+// whole-bar invalidation (detached-safe no-ops when neither the container nor
+// the widget is on a canvas yet — see the MiniWidget 4ad4fca show-edge rule).
+func (rib *Ribbon) applyRebuild() {
+	rib.rebuildPending.Store(false) // clear at TOP: anything landing after this re-enqueues
+	// disposed: a rebuild queued before Dispose is inert (the real guard —
+	// reachable under the real driver, which defers this closure).
+	// item == nil: defense-in-depth — the sole caller (NewDataReader) already
+	// returns false on a nil item, so this disjunct never fires; kept so a
+	// future caller of applyRebuild can't reintroduce the nil-deref.
+	if rib.disposed.Load() || rib.item == nil {
+		return
+	}
 	rib.buildContent()
 	rib.tabItem.Text = rib.item.name
-
-	return rib.IsListening()
+	canvas.Refresh(rib.container)
+	canvas.Refresh(rib)
 }
 
 // buildMiniWidget creates a MiniWidget for an ActionItem2.
@@ -232,8 +352,7 @@ func (rib *Ribbon) buildL1Actions(item *ActionItem) fyne.CanvasObject {
 		sMenu := rib.newSubmenuActionableMenu(item).Menu
 
 		nb.OnTapped = func(int) {
-			sPopup := widget.NewPopUpMenu(sMenu, rib.window.Canvas())
-			sPopup.ShowAtRelativePosition(fyne.NewPos(0, nb.Size().Height), nb)
+			rib.showSubmenu(sMenu, nb, fyne.NewPos(0, nb.Size().Height))
 		}
 
 		return nb
@@ -245,7 +364,10 @@ func (rib *Ribbon) buildL1Actions(item *ActionItem) fyne.CanvasObject {
 			return container.NewHBox()
 		}
 		ct := container.New(&EquallySpacedPaddedVBox{})
-		height := rib.maxSize/float32(len(item.subActions)) - theme.Padding()*float32(len(item.subActions)-1)
+		// Must match EquallySpacedPaddedVBox.Layout's strip math — one
+		// theme.Padding() gap total per (n-1), not per row.
+		n := float32(len(item.subActions))
+		height := nonNegativeF((rib.maxSize - theme.Padding()*(n-1)) / n)
 		for _, o := range item.subActions {
 			ct.Add(rib.buildButtonLine(o, height))
 		}
@@ -265,8 +387,7 @@ func (rib *Ribbon) buildButtonLine(item *ActionItem, height float32) fyne.Canvas
 		sMenu := rib.newSubmenuActionableMenu(item).Menu
 
 		nb.OnTapped = func(int) {
-			sPopup := widget.NewPopUpMenu(sMenu, rib.window.Canvas())
-			sPopup.ShowAtRelativePosition(fyne.NewPos(nb.Size().Width, 0.), nb)
+			rib.showSubmenu(sMenu, nb, fyne.NewPos(nb.Size().Width, 0.))
 		}
 		return nb
 	case item.triggered != nil:
@@ -291,22 +412,22 @@ func (rib *Ribbon) buildButtonOrMenu(item *ActionItem, height float32) fyne.Canv
 		sMenu := rib.newSubmenuActionableMenu(item).Menu
 
 		nb.OnTapped = func(int) {
-			sPopup := widget.NewPopUpMenu(sMenu, rib.window.Canvas())
-			sPopup.ShowAtRelativePosition(fyne.NewPos(nb.Size().Width, 0.), nb)
+			rib.showSubmenu(sMenu, nb, fyne.NewPos(nb.Size().Width, 0.))
 		}
 		return nb
 	}
 }
 
-// Dispose releases resources and stops listening for updates.
-// It disposes the live content subtree and its submenu menus; call it when
-// the ribbon is no longer needed to prevent listener and tooltip-countdown
-// leaks. It is safe to call multiple times, and a disposed Ribbon never
-// rebuilds again even if the shared item publishes further updates. Like all
-// Fyne UI mutations it must run on the UI goroutine, with no ActionItem
-// notification (and thus no Ribbon rebuild) able to run concurrently: there
-// is no lock between the disposed check in NewDataReader and the teardown
-// here.
+// Dispose releases resources and stops listening for updates. It disposes the
+// live content subtree, dismisses any open submenu popup and its submenu
+// menus; call it when the ribbon is no longer needed to prevent listener and
+// tooltip-countdown leaks. It is safe to call multiple times, and a disposed
+// Ribbon never rebuilds again even if the shared item publishes further
+// updates: root publishes are safe from any goroutine (NewDataReader coalesces
+// and marshals through fyne.Do), and a rebuild already queued when Dispose
+// runs is inert — the disposed guard inside applyRebuild re-checks on the UI
+// goroutine, and Dispose itself also runs there, so the two cannot interleave.
+// Like all Fyne UI mutations, Dispose must run on the UI goroutine.
 func (rib *Ribbon) Dispose() {
 	if !rib.disposed.CompareAndSwap(false, true) {
 		return
@@ -318,6 +439,12 @@ func (rib *Ribbon) Dispose() {
 	// Just remove ourselves as a listener
 }
 
+// GetTabItem returns the Ribbon's container.TabItem (content: the group row
+// in a horizontal scroll). The parent Tabs container holds this same pointer,
+// so a root rename keeps the right title — but the visible tab header repaints
+// only when the Tabs next refreshes; the Ribbon has no Tabs reference to force
+// it. The TabItem stays valid across rebuilds (its content wraps the stable
+// group container).
 func (rib *Ribbon) GetTabItem() *container.TabItem {
 	return &rib.tabItem
 }
