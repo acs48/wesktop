@@ -286,6 +286,14 @@ mw := wesktop.NewMiniWidget(
 )
 ```
 
+Bound to an `ActionItem` (the `refresher` parameter — what `Ribbon` uses),
+the block updates in place: renames retitle the header, `Disable` dims the
+whole block behind a translucent veil that also swallows pointer input,
+`Hide` collapses the widget, `Minimize` hides the content area and flips the
+restore icon (the minimize button writes state back to the item, so every
+listener stays in sync). Item setters are safe from any goroutine. Unbound
+(`nil` refresher) the widget is purely what you construct.
+
 `Dispose()` releases the header buttons and the content currently
 installed (constructor content or the latest `SetContent` one); content
 *replaced* by a later `SetContent` stays the caller's property.
