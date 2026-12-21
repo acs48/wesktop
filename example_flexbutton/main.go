@@ -115,8 +115,17 @@ func main() {
 	})
 	mediaBtn := wesktop.NewFlexButtonFromActionItem(mediaItem, false, false, false, false, fullH, textH, mCanvas, nil)
 
+	// Background worker: SetState runs from OUR OWN goroutine — this is the
+	// P0-6 data-path threading check: the button icon must flip safely,
+	// with no "Error in Fyne call thread" in the console (logutil output
+	// goes to stdout/the browser console under fyne serve).
+	workerItem := wesktop.NewActionItem("Worker", "Icon flips from a background goroutine", false, false,
+		[]fyne.Resource{theme.MediaRecordIcon(), theme.MediaStopIcon()}, false, false, false, 0, nil, nil)
+	workerBtn := wesktop.NewFlexButtonFromActionItem(workerItem, false, false, false, false, fullH, textH, mCanvas, nil)
+	var stopWorker chan struct{}
+
 	states := widget.NewCard("2. Stateful buttons", "one icon per state; the visible icon follows the ActionItem state", container.NewBorder(nil, nil,
-		container.NewHBox(muteBtn, mediaBtn),
+		container.NewHBox(muteBtn, mediaBtn, workerBtn),
 		container.NewVBox(
 			widget.NewButton("Force player to state 1", func() {
 				mediaItem.SetState(1)
@@ -125,6 +134,36 @@ func main() {
 			widget.NewButton("Force player to state 2", func() {
 				mediaItem.SetState(2)
 				log("player state forced → 2 from code")
+			}),
+			widget.NewButton("Start background worker", func() {
+				if stopWorker != nil {
+					return
+				}
+				stopWorker = make(chan struct{})
+				go func(stop chan struct{}) {
+					tick := time.NewTicker(time.Second)
+					defer tick.Stop()
+					for n := 1; ; n++ {
+						select {
+					case <-stop:
+						// The event label is Fyne state: OUR goroutine must
+						// marshal UI touches through fyne.Do (the widget
+						// itself needs nothing extra — ActionItem publishes
+						// are marshalled inside FlexButton, P0-6).
+						fyne.Do(func() { log("background worker stopped") })
+						return
+						case <-tick.C:
+							workerItem.SetState(n % 2)
+						}
+					}
+				}(stopWorker)
+				log("background worker started — icon flips every second")
+			}),
+			widget.NewButton("Stop background worker", func() {
+				if stopWorker != nil {
+					close(stopWorker)
+					stopWorker = nil
+				}
 			}),
 		), nil))
 
