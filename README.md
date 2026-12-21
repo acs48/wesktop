@@ -4,8 +4,9 @@
 
 # wesktop
 
-A Fyne-based collection of layouts, widgets, and utilities for building desktop
+A collection of layouts, widgets, and utilities for building desktop
 user interfaces — natively or as a browser (WASM/JS) app, from the same code.
+[Built on Fyne](#built-on-fyne), not sponsored/endorsed by Fyne.
 
 The name is a blend of **web** + **desktop**: write your UI once and target both
 a native executable and the browser with almost no code changes. It started as
