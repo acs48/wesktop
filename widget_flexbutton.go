@@ -120,10 +120,6 @@ func NewFlexButton(text string, images []fyne.Resource, isTextAndIconLaidHorizon
 	}
 	t.ExtendBaseWidget(t)
 
-	if t.refresher != nil {
-		t.refresher.AddListener(t)
-	}
-
 	t.tapAnim = newButtonTapAnimation(t.tapBG, t)
 	t.tapAnim.Curve = fyne.AnimationEaseOut
 
@@ -257,7 +253,16 @@ func NewFlexButton(text string, images []fyne.Resource, isTextAndIconLaidHorizon
 		t.mPopUp.Refresh()
 	}
 
-	t.NewDataReader()
+	// Registration happens once the widget fully exists so a concurrent
+	// publish can never observe a half-built button; initial sync is direct
+	// (construction is a UI-thread operation) instead of via the marshalled
+	// listener entry (P0-6).
+	if t.refresher == nil {
+		t.StopListening()
+	} else {
+		t.refresher.AddListener(t)
+		t.applyData()
+	}
 	t.Refresh()
 	t.updateMinSizeWidth()
 
@@ -328,6 +333,10 @@ func (t *FlexButton) Dispose() {
 }
 
 func NewFlexButtonFromActionItem(item *ActionItem, isTextAndIconLaidHorizontal bool, isImagePadded bool, hasMoreIcon bool, isMoreIconBelow bool, fullHeight float32, textHeight float32, mCanvas fyne.Canvas, toolTipper binding.String) *FlexButton {
+	if item == nil {
+		logutil.Error("flexbutton", "NewFlexButtonFromActionItem called with nil item")
+		panic("wesktop: NewFlexButtonFromActionItem requires a non-nil item")
+	}
 	t := &FlexButton{
 		mBackground:        canvas.NewRectangle(theme.Color(theme.ColorNameButton)),
 		tapBG:              canvas.NewRectangle(color.Transparent),
@@ -478,7 +487,7 @@ func NewFlexButtonFromActionItem(item *ActionItem, isTextAndIconLaidHorizontal b
 	}
 
 	item.AddListener(t)
-	t.NewDataReader()
+	t.applyData()
 	t.Refresh()
 	t.updateMinSizeWidth()
 
@@ -576,10 +585,10 @@ func (t *FlexButton) Tapped(*fyne.PointEvent) {
 	if t.disposed.Load() {
 		return
 	}
+	tooltipClock.disarm(t) // any tap cancels an armed tooltip, callback or not (P0-6)
 	if !t.Disabled() {
 		if t.OnTapped != nil {
 			t.OnTapped(t.mState)
-			tooltipClock.disarm(t)
 		}
 		t.tapAnim.Stop()
 
@@ -675,10 +684,14 @@ func newButtonTapAnimation(bg *canvas.Rectangle, w fyne.Widget) *fyne.Animation 
 	})
 }
 
-func (t *FlexButton) NewDataReader() bool {
-	if t.refresher == nil {
-		t.StopListening()
-		return false
+// applyData syncs the widget from the bound refresher: text, tooltip
+// description, disabled/hidden state and icon state. It ALWAYS runs on the UI
+// goroutine — the constructors call it directly and NewDataReader marshals it
+// through fyne.Do — and starts with the disposed guard because a queued
+// closure can outlive Dispose (P0-6).
+func (t *FlexButton) applyData() {
+	if t.disposed.Load() || t.refresher == nil {
+		return
 	}
 
 	tx := t.refresher.GetName()
@@ -733,6 +746,25 @@ func (t *FlexButton) NewDataReader() bool {
 	if nameChanged || descChanged || stateChanged {
 		t.Refresh()
 	}
+}
 
+// NewDataReader is the dataconnector listener entry: it runs on WHATEVER
+// goroutine published NewDataAvaliable() (ActionItem setters are unguarded),
+// so the Fyne-side work is marshalled through fyne.Do — never DoAndWait,
+// which from the UI goroutine logs a threading error and runs async instead
+// of waiting (deadlocks in migrated-fyneDo apps); fyne.Do runs inline on the
+// UI thread before Run, queues during Run, and marshals from workers. The
+// liveness answer stays synchronous so the publisher's dead-listener sweep
+// works even when the apply closure is still queued (P0-6, dataconnector
+// package contract).
+func (t *FlexButton) NewDataReader() bool {
+	if t.refresher == nil {
+		t.StopListening()
+		return false
+	}
+	if t.disposed.Load() {
+		return false
+	}
+	fyne.Do(t.applyData)
 	return t.IsListening()
 }

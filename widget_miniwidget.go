@@ -142,11 +142,6 @@ func NewMiniWidget(header string, headerOnTop bool, headerSize float32,
 	}
 	t.ExtendBaseWidget(t)
 
-	if t.refresher != nil {
-		t.refresher.AddListener(t)
-		t.NewDataReader()
-	}
-
 	t.mBackground.StrokeColor = theme.Color(theme.ColorNameInputBorder) // was colornamefocus
 	t.mBackground.FillColor = theme.Color(theme.ColorNameBackground)
 	t.mBackground.StrokeWidth = 2.
@@ -242,7 +237,16 @@ func NewMiniWidget(header string, headerOnTop bool, headerSize float32,
 
 	t.extContentContainer.Add(t.externalContent)
 
-	t.NewDataReader()
+	// Register + initial sync only once the widget fully exists: the old
+	// mid-build NewDataReader panicked (its Refresh chain touched header
+	// buttons that do not exist yet) — construction applies directly, the
+	// marshalled path is NewDataReader (P0-6).
+	if t.refresher != nil {
+		t.refresher.AddListener(t)
+		t.applyData()
+	} else {
+		t.StopListening()
+	}
 
 	return t
 }
@@ -274,12 +278,6 @@ func NewMiniWidgetFromActionItem2(header string, headerOnTop bool, headerSize fl
 		t.refresher = item
 	}
 	t.ExtendBaseWidget(t)
-
-	if item != nil {
-		item.AddListener(t)
-	} else {
-		logutil.Debug("miniwidget", "nil ActionItem: MiniWidget starts inert (no refresher)")
-	}
 
 	t.mBackground.StrokeColor = theme.Color(theme.ColorNameInputBorder) //ColorNameFocus
 	t.mBackground.FillColor = theme.Color(theme.ColorNameBackground)
@@ -371,7 +369,12 @@ func NewMiniWidgetFromActionItem2(header string, headerOnTop bool, headerSize fl
 
 	t.mainContainer = t.shadowContainer
 
-	//t.NewDataReader()
+	if item != nil {
+		item.AddListener(t)
+		t.applyData()
+	} else {
+		logutil.Debug("miniwidget", "nil ActionItem: MiniWidget starts inert (no refresher)")
+	}
 
 	return t
 
@@ -464,10 +467,12 @@ func (t *MiniWidget) Refresh() {
 	t.headerLabel.Refresh()
 }
 
-func (t *MiniWidget) NewDataReader() bool {
-	if t.refresher == nil {
-		t.StopListening()
-		return false
+// applyData syncs the widget from its refresher; ALWAYS runs on the UI
+// goroutine (constructors call it directly, NewDataReader marshals it through
+// fyne.Do) and guards disposal first (P0-6).
+func (t *MiniWidget) applyData() {
+	if t.disposed.Load() || t.refresher == nil {
+		return
 	}
 
 	d := t.refresher.IsDisabled()
@@ -495,7 +500,23 @@ func (t *MiniWidget) NewDataReader() bool {
 	}
 
 	t.Refresh()
+}
 
+// NewDataReader is the dataconnector listener entry: it runs on whatever
+// goroutine published NewDataAvaliable(), so the Fyne-side work is marshalled
+// through fyne.Do (never DoAndWait from the UI thread — it would log a
+// threading error and run async; see the dataconnector package contract);
+// the liveness answer stays synchronous for the publisher's dead-listener
+// sweep (P0-6).
+func (t *MiniWidget) NewDataReader() bool {
+	if t.refresher == nil {
+		t.StopListening()
+		return false
+	}
+	if t.disposed.Load() {
+		return false
+	}
+	fyne.Do(t.applyData)
 	return t.IsListening()
 }
 
