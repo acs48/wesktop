@@ -145,13 +145,13 @@ func main() {
 					defer tick.Stop()
 					for n := 1; ; n++ {
 						select {
-					case <-stop:
-						// The event label is Fyne state: OUR goroutine must
-						// marshal UI touches through fyne.Do (the widget
-						// itself needs nothing extra — ActionItem publishes
-						// are marshalled inside FlexButton, P0-6).
-						fyne.Do(func() { log("background worker stopped") })
-						return
+						case <-stop:
+							// The event label is Fyne state: OUR goroutine must
+							// marshal UI touches through fyne.Do (the widget
+							// itself needs nothing extra — ActionItem publishes
+							// are marshalled inside FlexButton, P0-6).
+							fyne.Do(func() { log("background worker stopped") })
+							return
 						case <-tick.C:
 							workerItem.SetState(n % 2)
 						}
