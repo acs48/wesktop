@@ -429,12 +429,24 @@ rootItem.NewDataAvaliable()       // full rebuild of bars/menus on the root
 
 #### ActionableMenu
 
-Converts an `ActionItem` hierarchy into a `fyne.Menu` with reactive updates.
+Turns an `ActionItem` hierarchy into a plain `*fyne.Menu` that stays bound to
+the items — property updates (rename, disabled, hidden, state icon) reach the
+menu live. Two roles by design:
 
 ```go
-menu := wesktop.NewActionableMenuItem(rootAction, nil, nil)
-fyneMenu := menu.GetMenu()
+// app menu bar (native path: OS bar on macOS, Fyne bar on Windows/Linux)
+fileMenu := wesktop.NewActionableMenu2(fileGroup) // non-container groups flatten inline
+fileMenu.Menu.Label = "File"
+window.SetMainMenu(fyne.NewMainMenu(fileMenu.Menu))
+
+// in-canvas popup (the pattern the Ribbon's submenu buttons use)
+widget.NewPopUpMenu(fileMenu.Menu, canvas).ShowAtPosition(pos)
 ```
+
+Current caveats (audit 2026-12-21, see the runnable `example_menu`): the
+menu's structure is frozen at construction — structural changes need a
+rebuilt `ActionableMenu`; `isContainer` items render an empty submenu, so
+prefer non-container groups.
 
 #### MainWindow
 
@@ -643,6 +655,7 @@ Each example can be run independently:
 | Widgets | `go run ./example_widgets` |
 | FlexButton | `go run ./example_flexbutton` |
 | Ribbon | `go run ./example_ribbon` |
+| Native menus from one tree | `go run ./example_menu` |
 | Form Generator | `go run ./example_formgen` |
 | DateTimePicker | `go run ./example_datetimepicker` |
 | Dashboards | `go run ./example_dashboards` |
