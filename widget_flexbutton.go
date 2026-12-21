@@ -107,6 +107,200 @@ type FlexButton struct {
 	ToolTipper binding.String
 }
 
+// flexButtonSpec carries the build parameters for the ONE internal builder
+// (newFlexButton) shared by both public constructors (P2-1: the bodies used
+// to be ~150 duplicated lines that had already begun to drift).
+type flexButtonSpec struct {
+	text        string
+	description string // initial tooltip text (plain path: the text itself)
+	images      []fyne.Resource
+	horizontal  bool
+	hideText    bool
+	imagePadded bool
+	hasMoreIcon bool
+	moreBelow   bool
+	fullHeight  float32
+	textHeight  float32
+	canvas      fyne.Canvas
+	onTapped    func(int)
+	refresher   FlexButtonRefresher
+	toolTipper  binding.String
+	labelPadded bool // SizableLabel padding: plain path true, ActionItem path false (open owner decision, P2-1)
+	alwaysLabel bool // ActionItem path: the label exists even for an empty name; data fills it later
+}
+
+// newFlexButton is the single construction sequence for FlexButton. The two
+// public constructors only translate their signatures into a spec; any
+// behavior difference between the paths is an explicit spec field, pinned by
+// the TestP21 guard tests so unifying it later stays a conscious decision.
+func newFlexButton(s flexButtonSpec) *FlexButton {
+	t := &FlexButton{
+		mBackground:        canvas.NewRectangle(theme.Color(theme.ColorNameButton)),
+		tapBG:              canvas.NewRectangle(color.Transparent),
+		OnTapped:           s.onTapped,
+		mSize:              fyne.NewSize(0., s.fullHeight),
+		mCanvas:            s.canvas,
+		textIconHorizontal: s.horizontal,
+		compressText:       s.hideText,
+		hasMoreIcon:        s.hasMoreIcon,
+		isMoreIconBelow:    s.moreBelow,
+		mTextSize:          s.textHeight,
+		mTextString:        s.text,
+		mDescriptionString: s.description,
+
+		mState: 0,
+
+		refresher: s.refresher,
+
+		ToolTipper: s.toolTipper,
+	}
+	t.ExtendBaseWidget(t)
+
+	t.tapAnim = newButtonTapAnimation(t.tapBG, t)
+	t.tapAnim.Curve = fyne.AnimationEaseOut
+
+	imMinSize := fyne.NewSize(0., 0.)
+	imMinSize.Height = s.fullHeight
+	if s.text != "" {
+		if !s.hideText {
+			if !s.horizontal {
+				imMinSize.Height = s.fullHeight - s.textHeight
+			}
+		}
+	}
+	if s.hasMoreIcon && s.moreBelow {
+		imMinSize.Height -= s.textHeight
+	}
+
+	for i, o := range s.images {
+		t.mPrimImage = append(t.mPrimImage, canvas.NewImageFromResource(o))
+		t.mPrimImage[i].FillMode = canvas.ImageFillContain
+		t.mPrimImage[i].ScaleMode = canvas.ImageScaleSmooth
+
+		imMinSize.Width = imMinSize.Height * t.mPrimImage[i].Aspect()
+		if t.mSize.Width < imMinSize.Width {
+			t.mSize.Width = imMinSize.Width
+		}
+		t.mPrimImage[i].SetMinSize(imMinSize)
+		if i == t.mState {
+			t.mPrimImage[i].Show()
+		} else {
+			t.mPrimImage[i].Hide()
+		}
+	}
+	t.imageMaxMinSize = t.mSize
+
+	if s.text != "" || s.alwaysLabel {
+		t.mTextLabel = NewSizableLabel(s.text, t.mTextSize, s.labelPadded, true, theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{Bold: true}, s.canvas)
+	}
+
+	var mItm *fyne.Container
+	var innerLayout, outerLayout fyne.Layout
+	if s.imagePadded {
+		innerLayout = &StackFixedRatioPadded{} //&StackPadded{}
+	} else {
+		innerLayout = &StackFixedRatioUnpadded{} //layout.NewStackLayout{}
+	}
+	if s.horizontal {
+		if s.hideText {
+			outerLayout = &GiveUpLastExpandingUnpaddedHBox{}
+		} else {
+			outerLayout = &ExpandingLastUnpaddedHBox{}
+		}
+	} else {
+		if s.hideText {
+			outerLayout = &GiveUpLastExpandingUnpaddedVBox{}
+		} else {
+			outerLayout = &ExpandingFirstUnpaddedVBox{}
+		}
+	}
+	if t.mTextLabel != nil && t.mPrimImage != nil {
+		innerContainer := container.New(innerLayout)
+		for _, o := range t.mPrimImage {
+			innerContainer.Add(o)
+		}
+
+		mItm = container.New(
+			outerLayout,
+			innerContainer,
+			t.mTextLabel,
+		)
+	} else if t.mTextLabel != nil {
+		mItm = container.NewStack(t.mTextLabel)
+	} else if t.mPrimImage != nil {
+		innerContainer := container.New(innerLayout)
+		for _, o := range t.mPrimImage {
+			innerContainer.Add(o)
+		}
+
+		mItm = container.New(&StackFixedRatioUnpadded{}, innerContainer)
+	} else {
+		logutil.Error("flexbutton", "cannot be built with both text and resources empty")
+		panic(fmt.Errorf("FlexButton cannot have both text and resource empty"))
+	}
+
+	var mItm2 *fyne.Container
+	if s.hasMoreIcon {
+		if s.horizontal {
+			t.mSideImage = canvas.NewImageFromResource(theme.MenuExpandIcon())
+		} else {
+			t.mSideImage = canvas.NewImageFromResource(theme.MenuDropDownIcon())
+		}
+		t.mSideImage.FillMode = canvas.ImageFillOriginal
+		t.mSideImage.ScaleMode = canvas.ImageScaleSmooth
+		t.mSideImage.SetMinSize(fyne.NewSize(t.mTextSize*t.mSideImage.Aspect(), t.mTextSize))
+		// v2.7.4: a FillOriginal image adopts its resource's native MinSize
+		// on Refresh — settle that once here so updateMinSizeWidth (which
+		// uses MinSize().Width) sees the laid-out value at construction.
+		t.mSideImage.Refresh()
+		if s.moreBelow {
+			mItm2 = container.New(&ExpandingFirstUnpaddedVBox{}, mItm, container.New(&StackFixedRatioUnpadded{}, t.mSideImage))
+		} else {
+			mItm2 = container.New(&ExpandingFirstUnpaddedHBox{}, mItm, container.New(&StackFixedRatioUnpadded{}, t.mSideImage))
+		}
+	} else {
+		mItm2 = mItm
+	}
+	t.mContainer = container.NewStack(t.mBackground, t.tapBG, mItm2)
+
+	if t.ToolTipper == nil && s.canvas != nil && t.mTextLabel != nil {
+		description := s.description
+		if description == "" {
+			description = s.text
+		}
+		t.mPupLbl = NewSizableLabel(description, 20., false, false, theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{Bold: true}, s.canvas)
+		t.mPopUp = widget.NewPopUp(t.mPupLbl, s.canvas)
+		t.mPopUp.Hide()
+	}
+
+	// One convergence Refresh pass (v2.7.4 canvas objects settle MinSize and
+	// label font metrics only on their first Refresh), then derive
+	// mSize.Width from the settled geometry: this keeps the constructors and
+	// NewDataReader on one formula (P0-5) instead of the old pre-settled,
+	// per-path variants that renamed into layout jumps.
+	if t.mTextLabel != nil {
+		t.mTextLabel.Refresh()
+	}
+	if t.mPopUp != nil {
+		t.mPopUp.Refresh()
+	}
+
+	// Registration happens once the widget fully exists so a concurrent
+	// publish can never observe a half-built button; initial sync is direct
+	// (construction is a UI-thread operation) instead of via the marshalled
+	// listener entry (P0-6).
+	if t.refresher == nil {
+		t.StopListening()
+	} else {
+		t.refresher.AddListener(t)
+		t.applyData()
+	}
+	t.Refresh()
+	t.updateMinSizeWidth()
+
+	return t
+}
+
 // NewFlexButton builds a standalone FlexButton.
 //
 //	text: button label; "" builds an image-only button and also skips the
@@ -136,175 +330,28 @@ type FlexButton struct {
 // MinSize. The returned button is caller-owned: Dispose it when detached for
 // good.
 func NewFlexButton(text string, images []fyne.Resource, isTextAndIconLaidHorizontal bool, hideText bool, isImagePadded bool, hasMoreIcon bool, isMoreIconBelow bool, fullHeight float32, textHeight float32, mCanvas fyne.Canvas, onTapped func(int), refresher FlexButtonRefresher, toolTipper binding.String) *FlexButton {
-	t := &FlexButton{
-		mBackground:        canvas.NewRectangle(theme.Color(theme.ColorNameButton)),
-		tapBG:              canvas.NewRectangle(color.Transparent),
-		OnTapped:           onTapped,
-		mSize:              fyne.NewSize(0., fullHeight),
-		mCanvas:            mCanvas,
-		textIconHorizontal: isTextAndIconLaidHorizontal,
-		compressText:       hideText,
-		hasMoreIcon:        hasMoreIcon,
-		isMoreIconBelow:    isMoreIconBelow,
-		mTextSize:          textHeight,
-		mTextString:        text,
-		mDescriptionString: text,
-
-		mState: 0,
-
-		refresher: refresher,
-
-		ToolTipper: toolTipper,
-	}
-	t.ExtendBaseWidget(t)
-
-	t.tapAnim = newButtonTapAnimation(t.tapBG, t)
-	t.tapAnim.Curve = fyne.AnimationEaseOut
-
-	imMinSize := fyne.NewSize(0., 0.)
-	imMinSize.Height = fullHeight
-	if text != "" {
-		if !hideText {
-			if !isTextAndIconLaidHorizontal {
-				imMinSize.Height = fullHeight - textHeight
-			}
-		}
-	}
-	if hasMoreIcon {
-		if isMoreIconBelow {
-			imMinSize.Height -= textHeight
-		}
-	}
-
-	for i, o := range images {
-		t.mPrimImage = append(t.mPrimImage, canvas.NewImageFromResource(o))
-		t.mPrimImage[i].FillMode = canvas.ImageFillContain
-		t.mPrimImage[i].ScaleMode = canvas.ImageScaleSmooth
-
-		imMinSize.Width = imMinSize.Height * t.mPrimImage[i].Aspect()
-		if t.mSize.Width < imMinSize.Width {
-			t.mSize.Width = imMinSize.Width
-		}
-		t.mPrimImage[i].SetMinSize(imMinSize)
-		if imMinSize.Height <= 0 {
-			t.mPrimImage[i].Hide()
-		}
-		if i == t.mState {
-			t.mPrimImage[i].Show()
-		} else {
-			t.mPrimImage[i].Hide()
-		}
-	}
-	t.imageMaxMinSize = t.mSize
-
-	if text != "" {
-		t.mTextLabel = NewSizableLabel(text, t.mTextSize, true, true, theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{Bold: true}, mCanvas)
-	}
-
-	var mItm *fyne.Container
-	var innerLayout, outerLayout fyne.Layout
-	if isImagePadded {
-		innerLayout = &StackFixedRatioPadded{} //&StackPadded{}
-	} else {
-		innerLayout = &StackFixedRatioUnpadded{} //layout.NewStackLayout{}
-	}
-	if isTextAndIconLaidHorizontal {
-		if hideText {
-			outerLayout = &GiveUpLastExpandingUnpaddedHBox{}
-		} else {
-			outerLayout = &ExpandingLastUnpaddedHBox{}
-		}
-	} else {
-		if hideText {
-			outerLayout = &GiveUpLastExpandingUnpaddedVBox{}
-		} else {
-			outerLayout = &ExpandingFirstUnpaddedVBox{}
-		}
-	}
-	if t.mTextLabel != nil && t.mPrimImage != nil {
-		innerContainer := container.New(innerLayout)
-		for _, o := range t.mPrimImage {
-			innerContainer.Add(o)
-		}
-
-		mItm = container.New(
-			outerLayout,
-			innerContainer,
-			t.mTextLabel,
-		)
-	} else if t.mTextLabel != nil {
-		mItm = container.NewStack(t.mTextLabel)
-	} else if t.mPrimImage != nil {
-		innerContainer := container.New(innerLayout)
-		for _, o := range t.mPrimImage {
-			innerContainer.Add(o)
-		}
-
-		mItm = container.New(&StackFixedRatioUnpadded{}, innerContainer)
-	} else {
+	if text == "" && len(images) == 0 {
 		logutil.Error("flexbutton", "cannot be built with both text and resources empty")
 		panic(fmt.Errorf("FlexButton cannot have both text and resource empty"))
-
 	}
 
-	var mItm2 *fyne.Container
-	if hasMoreIcon {
-		if isTextAndIconLaidHorizontal {
-			t.mSideImage = canvas.NewImageFromResource(theme.MenuExpandIcon())
-		} else {
-			t.mSideImage = canvas.NewImageFromResource(theme.MenuDropDownIcon())
-		}
-		t.mSideImage.FillMode = canvas.ImageFillOriginal
-		t.mSideImage.ScaleMode = canvas.ImageScaleSmooth
-		t.mSideImage.SetMinSize(fyne.NewSize(t.mTextSize*t.mSideImage.Aspect(), t.mTextSize))
-		// v2.7.4: a FillOriginal image adopts its resource's native MinSize
-		// on Refresh — settle that once here so updateMinSizeWidth (which
-		// uses MinSize().Width) sees the laid-out value at construction.
-		t.mSideImage.Refresh()
-		if isMoreIconBelow {
-			mItm2 = container.New(&ExpandingFirstUnpaddedVBox{}, mItm, container.New(&StackFixedRatioUnpadded{}, t.mSideImage))
-		} else {
-			mItm2 = container.New(&ExpandingFirstUnpaddedHBox{}, mItm, container.New(&StackFixedRatioUnpadded{}, t.mSideImage))
-		}
-	} else {
-		mItm2 = mItm
-	}
-	t.mContainer = container.NewStack(t.mBackground, t.tapBG, mItm2)
-
-	if t.ToolTipper == nil && mCanvas != nil {
-		if text != "" {
-			t.mPupLbl = NewSizableLabel(text, 20., false, false, theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{Bold: true}, mCanvas)
-			t.mPopUp = widget.NewPopUp(t.mPupLbl, mCanvas)
-			t.mPopUp.Hide()
-		}
-	}
-
-	// One convergence Refresh pass (v2.7.4 canvas objects settle MinSize and
-	// label font metrics only on their first Refresh), then derive
-	// mSize.Width from the settled geometry: this keeps the constructor and
-	// NewDataReader on one formula (P0-5) instead of the old pre-settled,
-	// per-path variants that renamed into layout jumps.
-	if t.mTextLabel != nil {
-		t.mTextLabel.Refresh()
-	}
-	if t.mPopUp != nil {
-		t.mPopUp.Refresh()
-	}
-
-	// Registration happens once the widget fully exists so a concurrent
-	// publish can never observe a half-built button; initial sync is direct
-	// (construction is a UI-thread operation) instead of via the marshalled
-	// listener entry (P0-6).
-	if t.refresher == nil {
-		t.StopListening()
-	} else {
-		t.refresher.AddListener(t)
-		t.applyData()
-	}
-	t.Refresh()
-	t.updateMinSizeWidth()
-
-	return t
+	return newFlexButton(flexButtonSpec{
+		text:        text,
+		description: text,
+		images:      images,
+		horizontal:  isTextAndIconLaidHorizontal,
+		hideText:    hideText,
+		imagePadded: isImagePadded,
+		hasMoreIcon: hasMoreIcon,
+		moreBelow:   isMoreIconBelow,
+		fullHeight:  fullHeight,
+		textHeight:  textHeight,
+		canvas:      mCanvas,
+		onTapped:    onTapped,
+		refresher:   refresher,
+		toolTipper:  toolTipper,
+		labelPadded: true,
+	})
 }
 
 // tooltipIsDisposed implements tooltipSubject for the shared scheduler's
@@ -387,161 +434,25 @@ func NewFlexButtonFromActionItem(item *ActionItem, isTextAndIconLaidHorizontal b
 		logutil.Error("flexbutton", "NewFlexButtonFromActionItem called with nil item")
 		panic("wesktop: NewFlexButtonFromActionItem requires a non-nil item")
 	}
-	t := &FlexButton{
-		mBackground:        canvas.NewRectangle(theme.Color(theme.ColorNameButton)),
-		tapBG:              canvas.NewRectangle(color.Transparent),
-		OnTapped:           item.triggered,
-		mSize:              fyne.NewSize(0., fullHeight),
-		mCanvas:            mCanvas,
-		textIconHorizontal: isTextAndIconLaidHorizontal,
-		compressText:       !item.showName,
-		hasMoreIcon:        hasMoreIcon,
-		isMoreIconBelow:    isMoreIconBelow,
-		mTextSize:          textHeight,
 
-		refresher: item,
-
-		ToolTipper: toolTipper,
-	}
-
-	t.ExtendBaseWidget(t)
-
-	t.mTextString = item.name
-	t.mDescriptionString = item.description
-
-	t.tapAnim = newButtonTapAnimation(t.tapBG, t)
-	t.tapAnim.Curve = fyne.AnimationEaseOut
-
-	imMinSize := fyne.NewSize(0., 0.)
-	imMinSize.Height = fullHeight
-	if t.mTextString != "" {
-		if !t.compressText {
-			if !isTextAndIconLaidHorizontal {
-				imMinSize.Height = fullHeight - textHeight
-			}
-		}
-	}
-	if hasMoreIcon {
-		if isMoreIconBelow {
-			imMinSize.Height -= textHeight
-		}
-	}
-
-	for i, o := range item.resources {
-		t.mPrimImage = append(t.mPrimImage, canvas.NewImageFromResource(o))
-		t.mPrimImage[i].FillMode = canvas.ImageFillContain
-		t.mPrimImage[i].ScaleMode = canvas.ImageScaleSmooth
-
-		imMinSize.Width = imMinSize.Height * t.mPrimImage[i].Aspect()
-		if t.mSize.Width < imMinSize.Width {
-			t.mSize.Width = imMinSize.Width
-		}
-		t.mPrimImage[i].SetMinSize(imMinSize)
-		if imMinSize.Height <= 0 {
-			t.mPrimImage[i].Hide()
-		}
-		if i == t.mState {
-			t.mPrimImage[i].Show()
-		} else {
-			t.mPrimImage[i].Hide()
-		}
-	}
-	t.imageMaxMinSize = t.mSize
-
-	t.mTextLabel = NewSizableLabel(t.mTextString, t.mTextSize, false, true, theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{Bold: true}, mCanvas)
-
-	var mItm *fyne.Container
-	var innerLayout, outerLayout fyne.Layout
-	if isImagePadded {
-		innerLayout = &StackFixedRatioPadded{} //&StackPadded{}
-	} else {
-		innerLayout = &StackFixedRatioUnpadded{} //layout.NewStackLayout{}
-	}
-	if isTextAndIconLaidHorizontal {
-		if t.compressText {
-			outerLayout = &GiveUpLastExpandingUnpaddedHBox{}
-		} else {
-			outerLayout = &ExpandingLastUnpaddedHBox{}
-		}
-	} else {
-		if t.compressText {
-			outerLayout = &GiveUpLastExpandingUnpaddedVBox{}
-		} else {
-			outerLayout = &ExpandingFirstUnpaddedVBox{}
-		}
-	}
-	if t.mTextLabel != nil && t.mPrimImage != nil {
-		innerContainer := container.New(innerLayout)
-		for _, o := range t.mPrimImage {
-			innerContainer.Add(o)
-		}
-
-		mItm = container.New(
-			outerLayout,
-			innerContainer,
-			t.mTextLabel,
-		)
-	} else if t.mTextLabel != nil {
-		mItm = container.NewStack(t.mTextLabel)
-	} else if t.mPrimImage != nil {
-		innerContainer := container.New(innerLayout)
-		for _, o := range t.mPrimImage {
-			innerContainer.Add(o)
-		}
-
-		mItm = container.New(&StackFixedRatioUnpadded{}, innerContainer)
-	} else {
-		logutil.Error("flexbutton", "cannot be built with both text and resources empty")
-		panic(fmt.Errorf("FlexButton cannot have both text and resource empty"))
-
-	}
-
-	var mItm2 *fyne.Container
-	if hasMoreIcon {
-		if isTextAndIconLaidHorizontal {
-			t.mSideImage = canvas.NewImageFromResource(theme.MenuExpandIcon())
-		} else {
-			t.mSideImage = canvas.NewImageFromResource(theme.MenuDropDownIcon())
-		}
-		t.mSideImage.FillMode = canvas.ImageFillOriginal
-		t.mSideImage.ScaleMode = canvas.ImageScaleSmooth
-		t.mSideImage.SetMinSize(fyne.NewSize(t.mTextSize*t.mSideImage.Aspect(), t.mTextSize))
-		// Settle the FillOriginal native MinSize once (see NewFlexButton).
-		t.mSideImage.Refresh()
-		if isMoreIconBelow {
-			mItm2 = container.New(&ExpandingFirstUnpaddedVBox{}, mItm, container.New(&StackFixedRatioUnpadded{}, t.mSideImage))
-		} else {
-			mItm2 = container.New(&ExpandingFirstUnpaddedHBox{}, mItm, container.New(&StackFixedRatioUnpadded{}, t.mSideImage))
-		}
-	} else {
-		mItm2 = mItm
-	}
-	t.mContainer = container.NewStack(t.mBackground, t.tapBG, mItm2)
-
-	if t.ToolTipper == nil && mCanvas != nil {
-		description := t.mDescriptionString
-		if description == "" {
-			description = t.mTextString
-		}
-		t.mPupLbl = NewSizableLabel(description, 20., false, false, theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{Bold: true}, mCanvas)
-		t.mPopUp = widget.NewPopUp(t.mPupLbl, mCanvas)
-		t.mPopUp.Hide()
-	}
-
-	// First-Refresh convergence + settled-geometry MinSize (see NewFlexButton).
-	if t.mTextLabel != nil {
-		t.mTextLabel.Refresh()
-	}
-	if t.mPopUp != nil {
-		t.mPopUp.Refresh()
-	}
-
-	item.AddListener(t)
-	t.applyData()
-	t.Refresh()
-	t.updateMinSizeWidth()
-
-	return t
+	return newFlexButton(flexButtonSpec{
+		text:        item.name,
+		description: item.description,
+		images:      item.resources,
+		horizontal:  isTextAndIconLaidHorizontal,
+		hideText:    !item.showName,
+		imagePadded: isImagePadded,
+		hasMoreIcon: hasMoreIcon,
+		moreBelow:   isMoreIconBelow,
+		fullHeight:  fullHeight,
+		textHeight:  textHeight,
+		canvas:      mCanvas,
+		onTapped:    item.triggered,
+		refresher:   item,
+		toolTipper:  toolTipper,
+		labelPadded: false,
+		alwaysLabel: true,
+	})
 }
 
 // CreateRenderer implements fyne.Widget: a stack of background, tap-fade
