@@ -96,6 +96,8 @@ Parameters:
 Returns a new ActionableMenu2 with the Menu field containing the built fyne.Menu.
 
 This is the recommended way to create menus with multiple top-level items.
+The wrapper item is unnamed, so Menu.Label (the menu-bar title) keeps
+whatever the caller sets — publishes on bound items never clobber it (M12).
 */
 func NewActionableMenu2(items ...*ActionItem) *ActionableMenu {
 	item := NewActionItem("", "", false, false, []fyne.Resource{}, false, false, false, 0, nil, items)
@@ -124,8 +126,14 @@ func (am *ActionableMenu) NewDataReader() bool {
 		return false
 	}
 
-	name := am.mActionItem.name
-	am.Menu.Label = name
+	// The menu title follows the wrapped item's name — but never clobber a
+	// user-set Menu.Label with the unnamed NewActionableMenu2 wrapper:
+	// Menu.Label IS the menu-bar title (fyne.Menu.Refresh rebuilds the bar
+	// from it), so the unguarded copy blanked every bar title on the first
+	// publish (M12).
+	if name := am.mActionItem.name; name != "" {
+		am.Menu.Label = name
+	}
 
 	if am.mActionableMenuItem != nil {
 		newItems := am.mActionableMenuItem.getItems()
