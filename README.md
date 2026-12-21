@@ -325,10 +325,20 @@ How the model maps to the UI:
   the whole bar is rebuilt and the outgoing subtree (MiniWidgets,
   FlexButtons, submenu menus) is disposed, so nothing accumulates across
   rebuilds;
+- **root publishes are safe from any goroutine**: the rebuild (construction
+  + teardown) is marshalled through `fyne.Do` onto the UI goroutine and
+  coalesced, so a burst of publishes collapses into one rebuild (same
+  contract as `FlexButton`/`MiniWidget`);
+- a submenu popup is a single tracked overlay: showing a new submenu, a
+  rebuild, or `Dispose` hides the current one, so a stale popup never
+  outlives the menu tree it was built from;
 - **property setters** (`SetName`, `SetDescription`, `SetState`,
   `Disable`, `Hide`) update bound widgets in place; **structural**
   changes (`SetActions`, `AppendActions`) additionally need a root
   publish — `rootItem.NewDataAvaliable()` — to rebuild the bar;
+- the tab title (`GetTabItem().Text`) tracks the root name, but the parent
+  Tabs header repaints only on its own next refresh — the ribbon holds no
+  Tabs reference to force it;
 - call `ribbon.Dispose()` when the ribbon is detached for good. It
   releases the subtree and stops listening; a disposed ribbon never
   rebuilds again, even if the shared item publishes.
