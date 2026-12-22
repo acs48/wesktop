@@ -11,18 +11,19 @@ import (
 	"github.com/acs48/wesktop/dataconnector"
 )
 
-// Actionable is an interface for objects that provide actions and a Fyne canvas.
-// Implementations of this interface can be used with BuildTabItemRibbon2 and other
-// ribbon-related functions.
+// Actionable is the small interface binding an object to an ActionItem tree
+// and a canvas: GetActions returns the tree root, GetCanvas the canvas for
+// popups/tooltips. wesktop's consumer is MainWindow, whose Menu field holds
+// one (the window menu surface).
 //
 // Example:
 //
 //	type MyManager struct {
 //	    window fyne.Window
-//	    rootAction *ActionItem2
+//	    rootAction *ActionItem
 //	}
 //
-//	func (m *MyManager) GetActions() *ActionItem2 {
+//	func (m *MyManager) GetActions() *ActionItem {
 //	    return m.rootAction
 //	}
 //
@@ -35,46 +36,69 @@ type Actionable interface {
 }
 
 /*
-ActionItem is an enhanced version of ActionItem that embeds DataPublisherBase.
-This allows it to notify all registered listeners when its data changes.
-
-The embedded DataPublisherBase provides:
-  - listeners []DataListener - slice of registered listeners
-  - NewDataAvailable() - notifies all listeners and cleans up dead ones
+ActionItem is the tree node of the action model: a name, description, per-state
+resources (icons), flag bits (showName/isContainer/disabled/hidden/minimized),
+a state index, a triggered callback and a child list. It embeds
+DataPublisherBase, so every setter notifies registered listeners (widgets and
+menus) and dead listeners are swept automatically.
 
 # Usage
 
-To create and use an ActionItem:
+Create with NewActionItem (or build the tree bottom-up and hand it to a
+Ribbon / ActionableMenu / FlexButton / MiniWidget — every bound listener
+updates itself on any publish).
 
   - Call AddListener(listener DataListener) to register a listener
-  - Call NewDataAvailable() to notify all listeners after modifying the ActionItem
+  - Call NewDataAvaliable() (legacy spelling) to notify after raw field writes
 
-# Important: Refresh Behavior
+# Refresh protocol
 
-The ActionItem uses a publisher-listener pattern for reactive UI updates:
+ 1. AUTO-REFRESH: the setters (SetName, SetDescription, SetState, Hide,
+    Disable, Minimize, SetActions, AppendActions) publish on the item
+    themselves — no manual notify needed for any of them.
+ 2. WHO SEES WHAT: a publish reaches the listeners REGISTERED ON THAT ITEM.
+    There is no parent link and no bubbling (deliberate: callbacks-without-
+    locks, no cycle risk) — the caller owns any root re-publish a
+    render-roots-once consumer needs. The Ribbon listens to the ROOT only, so
+    after SetActions/AppendActions on any item, call rootItem.NewDataAvaliable()
+    too for the full ribbon rebuild. The ActionableMenu registers itself on
+    EVERY item of its bound subtree, so a publish anywhere inside reaches it
+    directly (the root re-publish is harmless there).
+ 3. PROPERTY vs STRUCTURE: structural writes bump the item's structural
+    revision (SetActions/AppendActions only) before publishing; consumers
+    compare the tree-wide SubtreeRevision across a publish to tell a
+    structural change from a property-only one (see StructuralRevision).
 
- 1. AUTO-REFRESH: Changes to simple properties (state, hidden, disabled, minimized)
-    automatically propagate to all listeners through the NewDataAvailable() call
-    made by setter methods (SetState, Hide, Disable, Minimize).
+# Contract notes
 
- 2. MANUAL REFRESH REQUIRED: When you change the STRUCTURE of actions (adding/removing
-    sub-actions), you MUST manually call NewDataAvailable() on the ROOT item to trigger
-    a full rebuild of the ribbon/menu. This is because structural changes require
-    recreating the UI elements.
-
-    Example:
-    ```go
-    // Adding a new sub-action
-    rootItem.AppendActions newItem)
-    rootItem.NewDataAvailable()  // REQUIRED - triggers full ribbon rebuild
-
-    // Changing a state property
-    item.SetState(2)  // Auto-refreshes - no need to call NewDataAvailable()
-    ```
-
- 3. HIERARCHICAL PROPAGATION: When NewDataAvailable() is called on a parent item,
-    all listeners (including nested ActionableMenuItem2 objects) are notified and
-    will refresh themselves by calling NewDataReader().
+  - Tree shape: the structure MUST be an acyclic tree. AppendActions/
+    SetActions accept an ancestor or the item itself without a guard — a cycle
+    recurses to a stack overflow (builder or consumer walk). Shared SUBTREES
+    (the same node under two parents) are legal and useful; cycles are misuse.
+  - State domain (A5): state must satisfy 0 <= state < len(resources) (the
+    icon index). ActionItem does not enforce it; consumers must guard before
+    indexing — the menu path keeps the previous icon on an out-of-range state
+    instead of panicking (M6), and FlexButton/Ribbon degrade per their own
+    documented behavior.
+  - Threading: publishes never call callbacks off the publisher's goroutine
+    and never touch Fyne objects off the UI goroutine — consumers marshal their
+    Fyne work through fyne.Do (the deliberate no-locks-in-publisher design:
+    the registry locks, callbacks never run under a lock). The FIELDS are not
+    synchronized: mutate the tree from one thread (or own a lock). Worker
+    publishers note: coalescing means only the publish that ENQUEUED an apply
+    carries the happens-before edge to it — a continuous worker stream that
+    needs strict finality should wrap mutate+publish in one fyne.Do, or hold
+    its lock across mutate+publish; a single worker publish at a quiet moment
+    is the simple supported shape.
+  - Root-level flags (A7): on a tree root, hidden/disabled/minimized do not
+    act on the rendering CHROME — the Ribbon reads only the root's name for
+    its tab title, and a menu's wrapper item is never rendered itself. Widgets
+    still honor flags on the items they are bound to; root flags are app
+    state, not rendered state.
+  - isContainer + triggered together: submenu-open REPLACES activation
+    everywhere — the Ribbon checks isContainer before the trigger, and Fyne's
+    menu items open the submenu instead of firing Action (the callback stays
+    reachable only where no submenu opens).
 
 # Layer Structure
 
@@ -123,7 +147,7 @@ type ActionItem struct {
 	structRev uint64
 }
 
-// NewActionItem creates a new ActionItem2 instance.
+// NewActionItem creates a new ActionItem instance.
 //
 // Parameters:
 //   - name: Display name for the action
@@ -138,7 +162,7 @@ type ActionItem struct {
 //   - triggered: Callback function when action is triggered
 //   - subActions: Child actions (nil for leaf actions)
 //
-// Returns a new ActionItem2 instance.
+// Returns a new ActionItem instance.
 func NewActionItem(name, description string, showName, isContainer bool, resources []fyne.Resource, disabled bool, hidden bool, minimized bool, state int, triggered func(int), subActions []*ActionItem) *ActionItem {
 	ai := &ActionItem{
 		name:        name,
@@ -213,7 +237,12 @@ func (ai *ActionItem) IsMinimized() bool {
 }
 
 // SetState sets the state and notifies listeners.
-// The state is typically used to select which icon/resource to display.
+// The state is the icon index into resources: the domain is
+// 0 <= state < len(resources). ActionItem does NOT enforce it; bound
+// consumers are responsible for guarding — the menu path keeps the previous
+// icon on an out-of-range state (M6), FlexButton/Ribbon degrade per their own
+// documented behavior rather than crashing. GetState still reports the raw
+// value.
 func (ai *ActionItem) SetState(state int) {
 	ai.state = state
 	ai.NewDataAvaliable()
@@ -231,12 +260,20 @@ func (ai *ActionItem) SetTriggered(triggered func(int)) {
 }
 
 // SetActions sets the sub-actions and notifies listeners.
-// Call this when you need to change the structure of child actions.
+// Call this when you need to change the structure of child actions. It
+// publishes on this item (its own listeners — including any menu listening
+// across the subtree — update automatically); the Ribbon renders from the
+// root, so also call rootItem.NewDataAvaliable() for its full rebuild.
+// Replacing with zero args yields a nil child list (the Ribbon's "root itself
+// as one group" shape); an explicitly non-nil empty list renders nothing.
 //
 // This is a STRUCTURAL write: it bumps the item's structural revision (see
 // StructuralRevision) before publishing, so renderers can tell it apart from a
 // property-only publish. The bump counts the write, not its content — calling
 // SetActions with the same children still advances the revision.
+//
+// The new children must not be this item or one of its ancestors — the tree
+// must stay acyclic (no guard; a cycle overflows the builder/consumer walk).
 //
 // Because SetActions is the ONLY way a child can ever leave the tree (subActions
 // is unexported; AppendActions only adds), it absorbs the outgoing children's
@@ -258,14 +295,18 @@ func (ai *ActionItem) SetActions(subActions ...*ActionItem) {
 	ai.NewDataAvaliable()
 }
 
-// AppendActions appends sub-actions to the ActionItem2 and notifies listeners.
-// IMPORTANT: After modifying the structure, the root item's NewDataAvailable()
-// should be called to trigger a full ribbon/menu rebuild.
+// AppendActions appends sub-actions and notifies listeners (auto-publish —
+// no manual NewDataAvaliable() needed for this item's own listeners). A
+// render-roots-once consumer bound to a higher root — the Ribbon — additionally
+// wants rootItem.NewDataAvaliable() so its full rebuild fires.
 //
 // Like SetActions this is a STRUCTURAL write: it bumps the item's structural
 // revision (see StructuralRevision) before publishing. AppendActions never
 // removes children, so a plain bump is enough to keep the tree-wide
 // SubtreeRevision strictly increasing (nothing leaves the tree to cancel it).
+//
+// The appended items must not be this item or one of its ancestors — the tree
+// must stay acyclic (no guard; a cycle overflows the builder/consumer walk).
 func (ai *ActionItem) AppendActions(subActions ...*ActionItem) {
 	ai.subActions = append(ai.subActions, subActions...)
 	ai.structRev++

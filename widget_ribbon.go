@@ -361,7 +361,7 @@ func (rib *Ribbon) applyRebuild() {
 	}
 }
 
-// buildMiniWidget creates a MiniWidget for an ActionItem2.
+// buildMiniWidget creates a MiniWidget for an ActionItem.
 func (rib *Ribbon) buildMiniWidget(item *ActionItem) *MiniWidget {
 	mw := NewMiniWidgetFromActionItem2(item.name, false, rib.headerSize, true, false, nil, false, nil, false, nil, nil, false, nil, item, rib.window.Canvas())
 

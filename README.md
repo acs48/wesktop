@@ -420,26 +420,46 @@ action.Disable(true)              // grey out
 action.Hide(true)                 // remove from view
 ```
 
-Structural changes notify that item's own listeners; a rebuilt ribbon/menu
-additionally wants a root publish (see [Ribbon](#ribbon)). The rebuild is
+Structural changes notify that item's own listeners; a rebuilt **Ribbon**
+additionally wants a root publish (it renders from the root; menus listen
+across their subtree and update from the item's own publish). The rebuild is
 gated on a structural-revision counter that only `SetActions`/`AppendActions`
 bump, so a property-only root publish costs nothing:
 
 ```go
 group.AppendActions(leaf1, leaf2) // append sub-actions
 group.SetActions(leaf3)           // replace the whole child list
-rootItem.NewDataAvaliable()       // rebuild bars/menus (structural changes only)
+rootItem.NewDataAvaliable()       // Ribbon full rebuild (structural changes only)
 ```
+
+Threading contract: publishes never touch Fyne objects off the UI goroutine
+(wesktop listeners marshal their Fyne work through `fyne.Do`); the item FIELDS
+are not synchronized — mutate the tree from one thread (or under your own
+lock). A single worker publish at a quiet moment is the simple supported
+shape; a continuous worker stream that needs strict finality should wrap its
+mutate+publish in one `fyne.Do` (coalescing means only the publish that
+enqueued an apply carries the happens-before edge to it — see the
+ActionableMenu `#Threading` contract).
+The tree must stay acyclic (`SetActions`/`AppendActions` with a self/ancestor
+overflow the walkers); `state` is the icon index and must satisfy
+`0 <= state < len(resources)` — consumers guard and degrade, they do not
+panic. On a tree ROOT the `hidden`/`disabled`/`minimized` flags do not act on
+the ribbon tab or the menu-bar slot (only the name is read there; bound child
+widgets still honor their own items' flags) — root flags are app state, not
+rendered state.
 
 #### ActionableMenu
 
 Turns an `ActionItem` hierarchy into a plain `*fyne.Menu` that stays bound to
-the items. Two roles by design. Updates are live and the expensive menu-bar
-rebuild is minimized: a **field** change (rename, disabled, state icon) mutates
-the bound item in place with no bar rebuild; a **membership** change (hidden —
-add/remove an entry) or a **structural** change (`SetActions`/`AppendActions`,
-which rebuilds the menu's item tree so added children appear and removed ones
-disappear) refreshes the bar so the visible set is current.
+the items. Two roles by design (app menu bar / in-canvas popups). Updates are
+live and the expensive menu-bar rebuild only fires when something **visible**
+changes: a **field** change (rename, disabled, state icon), a **membership**
+change (hidden — add/remove an entry) or a **structural** change
+(`SetActions`/`AppendActions`, which rebuilds the menu's item tree so added
+children appear and removed ones disappear) each refresh the bar; a re-publish
+that changes nothing visible does not. (The bar caches each submenu widget for
+its lifetime, so even a field change needs the repaint — skipping it left a
+state-icon stale until hover; corrected 2026-12-22.)
 
 ```go
 // app menu bar (native path: OS bar on macOS, Fyne bar on Windows/Linux)
@@ -451,10 +471,18 @@ window.SetMainMenu(fyne.NewMainMenu(fileMenu.Menu))
 widget.NewPopUpMenu(fileMenu.Menu, canvas).ShowAtPosition(pos)
 ```
 
-Current caveats (audit 2026-12-21, see the runnable `example_menu`): the
-menu's structure is frozen at construction — structural changes need a
-rebuilt `ActionableMenu`; `isContainer` items render an empty submenu, so
-prefer non-container groups.
+Behavior notes (post-arc truth, audit closed 2026-12-22; see the runnable
+`example_menu`): `isContainer` items render one entry with a **populated**
+`ChildMenu` that tracks grow/shrink/hide (macOS maps it to a real native
+submenu), non-container groups **flatten inline** (the documented two-layout
+model). Menu-bound publishes **never touch Fyne off the UI goroutine**
+(`fyne.Do` + coalescing, and an out-of-range `state` keeps the previous icon
+instead of crashing). An open `PopUpMenu` snapshots the menu at open —
+property updates reach it live through the shared items, structure/membership
+changes show when it is reopened; `Menu.Refresh()` rebuilds only window menu
+bars, never your popups (the Ribbon dismisses the popups it owns). An item
+that is both `isContainer` and `triggered` opens its submenu instead of firing
+the callback (submenu-open replaces activation, matching the Ribbon).
 
 #### MainWindow
 

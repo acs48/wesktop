@@ -6,7 +6,7 @@
 
 // Command example_menu demonstrates ONE ActionItem tree feeding the
 // application's NATIVE menu bar: each top-level group becomes a
-// wesktop.ActionableMenu2 whose *fyne.Menu goes into fyne.NewMainMenu and
+// wesktop.ActionableMenu whose *fyne.Menu goes into fyne.NewMainMenu and
 // w.SetMainMenu — the standard Fyne menu-rendering path (OS-native bar on
 // macOS, the in-window Fyne bar on Windows/Linux). Menu items stay bound to
 // the shared items: property updates (rename/disable/hide/state icon) flow
@@ -14,17 +14,22 @@
 // state, which the event log echoes.
 //
 // The menu/ribbon choice is a build-time decision: this example is menus
-// only. ActionableMenu2 keeps its other role — the in-canvas popup menus
+// only. ActionableMenu keeps its other role — the in-canvas popup menus
 // the Ribbon and FlexButton submenus use (see example_ribbon).
 //
-// Structure and properties are both live (backlog Arc 1): a structural
+// Structure and properties are both live (backlog Arc 1 + Arc 2): a structural
 // AppendActions/SetActions rebuilds the menu's item tree in place so added
-// children appear and removed ones drop out. The native bar is torn down only
-// when the item SET changes (a structural write, or Hide/Show); a rename/
-// disable/state press mutates the shared item live and skips the bar rebuild.
-// One honest gap stays for Arc 2:
-// M1 — isContainer items would render an empty submenu (this tree uses
-// non-container groups, whose children flatten inline in menus).
+// children appear and removed ones drop out. The native bar is rebuilt only
+// when something VISIBLE changes (a structural write, Hide/Show, or a
+// rename/disable/state-icon change); a re-publish that changes nothing skips
+// the rebuild. (The bar caches each submenu, so a visible change must repaint
+// it — a state icon left stale until this was fixed 2026-12-22.)
+// isContainer items render a POPULATED submenu (backlog M1 fixed 2026-12-22:
+// the View group's Tools entry — flyout submenu on the Fyne bar, a real
+// native submenu on macOS), and menu-bound publishes never touch Fyne off the
+// UI goroutine now that the listeners marshal through fyne.Do with pending
+// coalescing (backlog M4 fixed — see the worker-publish control; the
+// ActionableMenu #Threading contract covers the worker-publish boundary).
 // (M12 — menu-bar titles blanked by the first publish — fixed 2026-12-21.)
 //
 // Run natively:
@@ -104,9 +109,15 @@ func main() {
 		toggleItem.SetState(next)
 		log("mute state → " + fmt.Sprint(next))
 	})
+	// isContainer demo (M1 fixed): the submenu content is populated and kept
+	// in sync — a flyout submenu on Fyne's bar/popups, a real native submenu
+	// on macOS. Non-container groups (File's Export) flatten inline instead.
+	tools := wesktop.NewActionItem("Tools", "isContainer submenu", false, true,
+		[]fyne.Resource{theme.SettingsIcon()}, false, false, false, 0, nil,
+		[]*wesktop.ActionItem{leaf("Reset Layout", "reset the layout"), leaf("Compact Mode", "toggle compact mode")})
 	viewGroup := wesktop.NewActionItem("View", "View commands", false, false,
 		[]fyne.Resource{theme.ViewRefreshIcon()}, false, false, false, 0, nil,
-		[]*wesktop.ActionItem{toggleItem, leaf("Zoom", "Reset zoom"), leaf("Fullscreen", "Toggle fullscreen")})
+		[]*wesktop.ActionItem{toggleItem, leaf("Zoom", "Reset zoom"), leaf("Fullscreen", "Toggle fullscreen"), tools})
 
 	editGroup := wesktop.NewActionItem("Edit", "Edit commands", false, false,
 		[]fyne.Resource{theme.ContentCopyIcon()}, false, false, false, 0, nil,
@@ -121,7 +132,7 @@ func main() {
 		func(int) {
 			log("about")
 			dialog.ShowInformation("wesktop — native menus",
-				"One ActionItem tree feeds every menu bar item\nvia wesktop.ActionableMenu2 → fyne.NewMainMenu.",
+				"One ActionItem tree feeds every menu bar item\nvia wesktop.ActionableMenu → fyne.NewMainMenu.",
 				w)
 		}, nil)
 	helpGroup := wesktop.NewActionItem("Help", "Help commands", false, false,
@@ -132,12 +143,12 @@ func main() {
 		[]fyne.Resource{theme.HomeIcon()}, false, false, false, 0, nil,
 		[]*wesktop.ActionItem{fileGroup, editGroup, viewGroup, helpGroup})
 
-	// --- Native menu bar: one ActionableMenu2 per group --------------------
+	// --- Native menu bar: one ActionableMenu per group --------------------
 	//
 	// The group is passed to NewActionableMenu2; a non-container group
 	// flattens its children inline (nested groups like Export appear inline
-	// in menus today — M1 keeps isContainer submenus empty). The wrapper's
-	// .Menu is the plain *fyne.Menu the platform bar consumes.
+	// in menus — isContainer ones like View/Tools become real submenus). The
+	// wrapper's .Menu is the plain *fyne.Menu the platform bar consumes.
 
 	menuOf := func(g *wesktop.ActionItem, title string) *fyne.Menu {
 		am := wesktop.NewActionableMenu2(g)
@@ -178,6 +189,22 @@ func main() {
 					root.NewDataAvaliable()
 					log("AppendActions: 'Late' now reaches the File menu (structural update lands)")
 				}),
+				widget.NewButton("Async rename Open (worker)", func() {
+					// M4: a worker publish never touches Fyne off-UI — the menu
+					// listeners marshal through fyne.Do. This is the supported
+					// worker shape: ONE publish at a quiet moment. A continuous
+					// worker stream should wrap mutate+publish in fyne.Do (see
+					// the ActionableMenu #Threading contract). The log line is
+					// itself a Fyne mutation, so the example marshals it too.
+					go func() {
+						time.Sleep(250 * time.Millisecond)
+						openItem.SetName("Open (from worker " + time.Now().Format("15:04:05") + ")")
+						fyne.Do(func() {
+							log("worker published a rename — applied on the UI goroutine via fyne.Do (M4)")
+						})
+					}()
+					log("worker scheduled: the rename lands in ~250ms")
+				}),
 				widget.NewButton("Replace File children", func() {
 					fileGroup.SetActions(newItem, openItem)
 					root.NewDataAvaliable()
@@ -194,24 +221,32 @@ func main() {
 		))
 
 	intro := widget.NewCard("Native menus from one tree",
-		"ActionableMenu2 → fyne.NewMainMenu (the same *fyne.Menu the popup path uses)", newWrappedLabel(
+		"ActionableMenu → fyne.NewMainMenu (the same *fyne.Menu the popup path uses)", newWrappedLabel(
 			"Every menu-bar entry is an ActionItem: File/Edit/View/Help wrap one\n"+
-				"shared hierarchy through an ActionableMenu2 per group. On macOS the\n"+
-				"bar is the OS-native menu; on Windows/Linux Fyne draws the bar in\n"+
-				"the window. Item state stays live: disable/hide/rename the items\n"+
-				"below and reopen the menu to watch the menu reflect them, and click\n"+
-				"an item to fire its ActionItem.triggered (state included).\n\n"+
-				"Role split by design: ActionableMenu2 feeds the in-canvas popup menus\n"+
+				"shared hierarchy through an ActionableMenu per group. On macOS the\n"+
+				"bar is the OS-native menu; on Windows/Linux (and WASM) Fyne draws\n"+
+				"the bar in the window. Item state stays live: disable/hide/rename\n"+
+				"the items below and reopen the menu to watch the menu reflect\n"+
+				"them, and click an item to fire its ActionItem.triggered (state\n"+
+				"included).\n\n"+
+				"Role split by design: ActionableMenu feeds the in-canvas popup menus\n"+
 				"(Ribbon/FlexButton submenus — see example_ribbon), while the app menu\n"+
 				"bar uses this native fyne.MainMenu path.\n\n"+
-				"Structure is live too (backlog Arc 1): 'Add Late' and 'Replace File\n"+
-				"children' above reach the menu immediately, and the bar is torn down\n"+
-				"only when the item set changes (structural edits or hide/show) — a\n"+
-				"rename/disable/state press updates live without rebuilding the bar.\n"+
-				"Still open for Arc 2:\n"+
-				"+ M1  — isContainer groups would show an EMPTY submenu; this tree\n"+
-				"  uses non-container groups, which flatten their children inline.\n"+
-				"+ WASM/mobile have no application menu bar — run this natively."))
+				"Structure is live too: 'Add Late' and 'Replace File children' reach\n"+
+				"the menu immediately, and the bar repaints only when something\n"+
+				"visible changes (structural, hide/show, rename, disable, or a\n"+
+				"state icon) — a re-publish that changes nothing is skipped.\n\n"+
+				"Arc 2 (2026-12-22):\n"+
+				"+ View → Tools is an isContainer submenu — populated, and grow/\n"+
+				"  shrink/hide inside it track live (M1 fixed).\n"+
+				"+ Cycle Mute state (or click View → Mute) now repaints the bar\n"+
+				"  icon — a visible field change forces the rebuild it needs.\n"+
+				"+ 'Async rename' publishes from a background goroutine: the menu\n"+
+				"  apply marshals onto the UI goroutine via fyne.Do (M4 — one\n"+
+				"  publish at a quiet moment; see the ActionableMenu Threading\n"+
+				"  contract for worker streams).\n"+
+				"+ WASM shows Fyne's in-window bar too (no OS-native bar off macOS);\n"+
+				"  mobile has no application menu bar."))
 
 	split := container.NewHSplit(container.NewVBox(controls, intro), container.NewScroll(
 		container.NewBorder(widget.NewLabelWithStyle("Event log", fyne.TextAlignLeading,
