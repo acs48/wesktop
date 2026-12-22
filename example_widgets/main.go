@@ -235,33 +235,72 @@ func miniWidgetTab(w fyne.Window) fyne.CanvasObject {
 }
 
 // --- SideBar: vertical sidebar with mini widgets ---
+// Hardened for the SideBar revision WASM pass: minimizable + movable panels,
+// an EnableMoveWidget toggle (SB1 repaint check), Add/Remove panel buttons
+// (SB4 ownership), and a drag-a-divider-then-minimize note (SB3 offset carry)
+// plus an all-minimized check (SB5).
 func sideBarTab(w fyne.Window) fyne.CanvasObject {
-	sideContent1 := wesktop.NewSizableLabel("Home", 14, false, false,
-		theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{}, w.Canvas())
-	sideBtn1 := wesktop.NewMiniWidget(
-		"Home", false, 40, sideContent1, false, // header, headerOnTop, headerSize, content, shadowed
-		false, nil, // showMinimize, onMinimize
-		false, nil, // showClose, onClose
-		false, nil, nil, // showMove, onMoveUp, onMoveDown
-		false, nil, // showMore, onMore
-		nil, w.Canvas(), // refresher, canvas
+	c := w.Canvas()
+
+	var next int
+	newPanel := func(name string) *wesktop.MiniWidget {
+		content := wesktop.NewSizableLabel(name, 14, false, false,
+			theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{}, c)
+		return wesktop.NewMiniWidget(
+			name, true, 32, content, false, // header, headerOnTop, headerSize, content, shadowed
+			true, nil, // showMinimize, onMinimize
+			false, nil, // showClose, onClose
+			true, nil, nil, // showMove, onMoveUp, onMoveDown
+			false, nil, // showMore, onMore
+			nil, c, // refresher, canvas
+		)
+	}
+
+	panels := []*wesktop.MiniWidget{newPanel("Home"), newPanel("Settings"), newPanel("Profile")}
+	sb := wesktop.NewSideBar(panels...)
+
+	status := widget.NewLabel("Drag a divider, minimize a panel, toggle move, add/remove.")
+
+	addBtn := widget.NewButton("Add panel", func() {
+		next++
+		p := newPanel("Panel " + fmt.Sprint(next))
+		panels = append(panels, p)
+		sb.AddWidget(p)
+		status.SetText("AddWidget: " + "Panel " + fmt.Sprint(next) + " (duplicates are inert)")
+	})
+	removeBtn := widget.NewButton("Remove last", func() {
+		if len(panels) == 0 {
+			status.SetText("Nothing left to remove")
+			return
+		}
+		p := panels[len(panels)-1]
+		panels = panels[:len(panels)-1]
+		sb.RemoveWidget(p) // detach + unwire; the widget is caller-owned so we dispose it
+		p.Dispose()
+		status.SetText("RemoveWidget: detached + disposed last panel")
+	})
+	moveChk := widget.NewCheck("Enable move buttons", func(on bool) {
+		sb.EnableMoveWidget(on)
+		state := "hide"
+		if on {
+			state = "appear"
+		}
+		status.SetText(fmt.Sprintf("EnableMoveWidget(%v) — move buttons should %s immediately (SB1)", on, state))
+	})
+	moveChk.SetChecked(true) // reflect the sidebar's move-enabled default (buttons start shown)
+	status.SetText("Move buttons shown by default — toggle to hide, or drag a divider then minimize.")
+
+	controls := container.NewVBox(
+		heading("SideBar"),
+		widget.NewLabel("Collapsible MiniWidget panels with draggable splits;"),
+		widget.NewLabel("consecutive minimized panels share one header strip."),
+		container.NewHBox(addBtn, removeBtn),
+		moveChk,
+		status,
+		widget.NewLabelWithStyle("Verify: (SB1) toggle move → buttons repaint now; (SB3) drag a divider then minimize an unrelated panel → offset stays; (SB5) minimize ALL → headers stay visible.", fyne.TextAlignLeading, fyne.TextStyle{Italic: true}),
 	)
 
-	sideContent2 := wesktop.NewSizableLabel("Settings", 14, false, false,
-		theme.Color(theme.ColorNameForeground), color.Transparent, false, fyne.TextStyle{}, w.Canvas())
-	sideBtn2 := wesktop.NewMiniWidget(
-		"Settings", false, 40, sideContent2, false,
-		false, nil,
-		false, nil,
-		false, nil, nil,
-		false, nil,
-		nil, w.Canvas(),
-	)
-
-	sideBar := wesktop.NewSideBar(sideBtn1, sideBtn2)
-	content := container.NewCenter(widget.NewLabel("Drag the divider — SideBar demo"))
-
-	return container.NewHSplit(sideBar, content)
+	return container.NewHSplit(sb, container.NewVScroll(controls))
 }
 
 // --- Ribbon: ribbon-style toolbar ---

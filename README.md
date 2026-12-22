@@ -351,11 +351,38 @@ property updates, both tooltip paths and the dispose/rebuild lifecycle.
 
 #### SideBar
 
-A vertical sidebar that holds `MiniWidget` instances.
+A vertical sidebar that stacks `MiniWidget` panels with draggable splits.
+Consecutive minimized panels collapse into one shared header strip, so the
+user resizes the region above them; tapping a panel's minimize button rebuilds
+the tree, and its move-up/down buttons reorder it.
 
 ```go
 sideBar := wesktop.NewSideBar(mw1, mw2, mw3)
+sideBar.EnableMoveWidget(true)
 ```
+
+Key behaviors:
+
+- **caller-owned widgets**: the sidebar never disposes a `MiniWidget` or its
+  content. `AddWidget` wraps each panel's `OnMinimize`/`OnMoveUp`/`OnMoveDown`
+  so the caller's callback fires first, then the sidebar acts; re-adding a
+  panel is inert (no duplicate, no double chain), and `RemoveWidget` unwires
+  the callbacks back to the caller's originals — dispose the panel yourself
+  after detaching it;
+- **divider positions persist**: user-dragged split offsets survive a rebuild
+  (keyed by the expanded panel closing each region), so minimizing an
+  unrelated panel no longer snaps a divider you just positioned;
+- **model-driven changes need a nudge**: a bound `ActionItem` minimizing or
+  hiding a panel via publish does not reach the sidebar (only the button
+  callback does) — call `sideBar.Rebuild()` to resync the grouping;
+- `EnableMoveWidget` is the sidebar-wide authority for the move buttons while
+  attached and repaints them live;
+- **UI goroutine only**: the sidebar is a pure UI container (it registers no
+  data-connector listener); drive every method from the UI goroutine.
+
+[`example_widgets`](example_widgets/) SideBar tab demonstrates the full
+contract: minimizable/movable panels, the move toggle, add/remove, and the
+drag-then-minimize offset check.
 
 #### ListableSearchableWidget
 
