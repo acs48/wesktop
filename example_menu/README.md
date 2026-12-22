@@ -35,15 +35,20 @@ go run ./example_menu
 4. **Titles stick**: press *Rename Open* (or any control) and reopen the
    bar — the File/Edit/View/Help titles survive every publish (the old
    M12 title-wipe was fixed 2026-12-21).
-5. **M13 repro**: press *Add 'Late' to File* — the File menu never grows and
-   old items linger after `SetActions` (backlog M13): menu structure is
-   frozen at construction, a root publish only rebuilds ribbons.
+5. **Structure is live**: press *Add 'Late' to File* — the File menu grows to
+   include it. Press *Replace File children* — the menu rebuilds to just
+   New/Open and the Export group drops out. A structural write
+   (`AppendActions`/`SetActions`) rebuilds the menu's item tree in place. The
+   bar is torn down and rebuilt only when the set of items changes (structural
+   edits, plus Hide/Show) — a rename/disable/state press updates the item live
+   without touching the bar (the old M12a churn).
 
 ## Known current gaps (audit 2026-12-21, backlog)
 
-- **M13** — menu structure is frozen at construction: added sub-actions
-  never appear; removed ones stay until hidden. Until the menu revision
-  lands, rebuild the `ActionableMenu` after structural changes.
+Arc 1 (structural-revision change detection) landed: menu structure now
+propagates (the old M13 freeze is fixed) and a property-only publish no longer
+rebuilds the bar (M12a fixed). Still open for Arc 2:
+
 - **M1** — `isContainer` items render an **empty** submenu (native submenus
   on macOS included). This tree uses non-container groups, whose children
   flatten inline in menus — separators included.

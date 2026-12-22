@@ -104,6 +104,23 @@ type ActionItem struct {
 	disabled    bool            // Disabled state
 	hidden      bool            // Hidden state
 	state       int             // State value (for stateful items like toggles)
+
+	// structRev counts STRUCTURAL writes to this item's own sub-action list and
+	// is bumped by SetActions and AppendActions BEFORE they publish, so any
+	// listener can tell a structural publish from a property-only one by
+	// comparing the tree-wide SubtreeRevision across a publish. It counts
+	// WRITES, not content: a same-content SetActions rewrite still bumps. The
+	// property setters (SetName, SetDescription, SetState, Hide, Disable,
+	// Minimize) never touch it. AppendActions bumps by one; SetActions (the only
+	// removal path — subActions is unexported) folds the outgoing children's
+	// subtree revisions into the bump, which keeps the tree-wide SubtreeRevision
+	// STRICTLY INCREASING on every structural write and prevents a removal from
+	// cancelling the bump and hiding a rebuild (see StructuralRevision).
+	// Renderers use it to skip rebuilds on property-only root publishes (see
+	// Ribbon.applyRebuild and the ActionableMenu reader). Zero on a freshly built
+	// tree; overflow wrap is astronomically unlikely and harmless (consumers test
+	// equality across a publish, and the value only ever grows between rebuilds).
+	structRev uint64
 }
 
 // NewActionItem creates a new ActionItem2 instance.
@@ -215,15 +232,92 @@ func (ai *ActionItem) SetTriggered(triggered func(int)) {
 
 // SetActions sets the sub-actions and notifies listeners.
 // Call this when you need to change the structure of child actions.
+//
+// This is a STRUCTURAL write: it bumps the item's structural revision (see
+// StructuralRevision) before publishing, so renderers can tell it apart from a
+// property-only publish. The bump counts the write, not its content — calling
+// SetActions with the same children still advances the revision.
+//
+// Because SetActions is the ONLY way a child can ever leave the tree (subActions
+// is unexported; AppendActions only adds), it absorbs the outgoing children's
+// recursive subtree revisions into this item's bump (see StructuralRevision).
+// That keeps the tree-wide SubtreeRevision strictly INCREASING on every
+// structural write, so a consumer comparing the sum across a publish can never
+// see it return to a previously cached value — a removal that drops children
+// carrying prior revisions is always detected and rebuilt.
 func (ai *ActionItem) SetActions(subActions ...*ActionItem) {
+	// Sum the outgoing children's subtree revisions BEFORE replacing them.
+	var outgoing uint64
+	for _, c := range ai.subActions {
+		if c != nil {
+			outgoing += c.SubtreeRevision()
+		}
+	}
 	ai.subActions = subActions
+	ai.structRev += outgoing + 1
 	ai.NewDataAvaliable()
 }
 
 // AppendActions appends sub-actions to the ActionItem2 and notifies listeners.
 // IMPORTANT: After modifying the structure, the root item's NewDataAvailable()
 // should be called to trigger a full ribbon/menu rebuild.
+//
+// Like SetActions this is a STRUCTURAL write: it bumps the item's structural
+// revision (see StructuralRevision) before publishing. AppendActions never
+// removes children, so a plain bump is enough to keep the tree-wide
+// SubtreeRevision strictly increasing (nothing leaves the tree to cancel it).
 func (ai *ActionItem) AppendActions(subActions ...*ActionItem) {
 	ai.subActions = append(ai.subActions, subActions...)
+	ai.structRev++
 	ai.NewDataAvaliable()
+}
+
+// StructuralRevision returns this item's structural-revision counter.
+//
+// The counter is bumped by SetActions and AppendActions only — before their
+// publish — and never by the property setters (SetName, SetDescription,
+// SetState, Hide, Disable, Minimize). It counts WRITES, not content: a
+// same-content SetActions rewrite still bumps it. A listener handed a publish
+// can therefore distinguish a structural change from a property-only one by
+// comparing the value before and after, without diffing the child pointers
+// (which stay equal across a deep mutation, so they are not a usable signal).
+//
+// The counter is kept MONOTONIC across the tree: because SetActions is the only
+// operation that removes children, it folds the outgoing children's subtree
+// revisions into its own bump, so the tree-wide SubtreeRevision can only ever
+// increase on a structural write and can never return to a previously observed
+// value (a naive +1 would let a removal cancel the bump and hide the change).
+//
+// This is additive on the otherwise-frozen ActionItem API: it exposes an
+// internal signal already in use by the Ribbon and ActionableMenu renderers to
+// skip rebuilds on property-only root publishes. Read it on the goroutine that
+// owns tree mutation (ActionItem fields are unguarded by design — see the
+// threading contract).
+func (ai *ActionItem) StructuralRevision() uint64 {
+	return ai.structRev
+}
+
+// SubtreeRevision returns the sum of StructuralRevision over this item and
+// every descendant in its sub-action tree.
+//
+// A render-roots-once consumer (the Ribbon listens to the root; the
+// ActionableMenu wrapper listens across the whole bound subtree) compares this
+// single number across a publish: unchanged means the publish was property-only
+// anywhere in the tree and no structural rebuild is needed; changed means some
+// SetActions/AppendActions touched some node, so the structure must be rebuilt.
+// The sum is allocation-free (a plain tree walk). Shared subtrees are counted
+// once per edge, which is fine — consumers only test equality across a single
+// publish, and mutation of the tree must be serialized by the caller anyway.
+//
+// Domain note (A5): the item's state field must satisfy
+// 0 <= state < len(resources); ActionItem itself does not enforce it, and
+// consumers are responsible for clamping before indexing resources[state].
+func (ai *ActionItem) SubtreeRevision() uint64 {
+	sum := ai.structRev
+	for _, sub := range ai.subActions {
+		if sub != nil {
+			sum += sub.SubtreeRevision()
+		}
+	}
+	return sum
 }

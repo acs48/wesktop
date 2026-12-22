@@ -220,7 +220,7 @@ func TestP02RibbonRebuildNoGrowth(t *testing.T) {
 		})
 
 	rib := NewRibbonFromActionItem(root, 60., 20., 2, 2, nil, win)
-	root.SetState(1) // warm up first full build
+	root.SetActions(root.subActions...) // warm up first full build (structural write)
 
 	gen1mw, ok := rib.container.Objects[0].(*MiniWidget)
 	if !ok {
@@ -240,7 +240,7 @@ func TestP02RibbonRebuildNoGrowth(t *testing.T) {
 	before := runtime.NumGoroutine()
 
 	for i := 0; i < 5; i++ {
-		root.SetState(i % 2)
+		root.SetActions(root.subActions...) // structural write: real rebuild each pass
 	}
 	time.Sleep(100 * time.Millisecond)
 	delta := runtime.NumGoroutine() - before

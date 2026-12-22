@@ -33,14 +33,17 @@ The Ribbon listens to the ROOT item only (publisher-listener pattern):
 
   - Property changes on any item (SetName, SetState, Disable, Hide, Minimize,
     SetDescription) update the MiniWidgets/FlexButtons bound to THAT item in
-    place — those widgets keep their own listeners.
+    place — those widgets keep their own listeners. A root publish that carries
+    no structural change is therefore a no-op for the bar: applyRebuild detects
+    it (unchanged root SubtreeRevision) and SKIPS the rebuild.
   - Structural changes require a publish on the ROOT: the Ribbon then rebuilds
     the entire bar and disposes the outgoing subtree (MiniWidgets, FlexButtons,
     submenu menus), so nothing accumulates across rebuilds. Call
     SetActions/AppendActions on any item, then rootItem.NewDataAvaliable()
-    (legacy spelling — keep it). Rebuild-per-root-publish is the model: a deep
-    mutation + root publish keeps the root's child pointers equal, so the
-    Ribbon cannot and must not diff-skip it.
+    (legacy spelling — keep it). The rebuild is gated on the structural
+    revision, NOT on child pointers: a deep mutation + root publish keeps the
+    root's child pointers equal, and a same-content SetActions rewrite must
+    still rebuild, so the Ribbon must not (and does not) diff-skip on pointers.
 
 # Layer Structure
 
@@ -109,9 +112,11 @@ window.SetContent(container.NewBorder(ribbon, nil, nil, nil, mainContent))
 # Dynamic Updates
 
   - Property changes (state, hidden, disabled): propagate automatically via the
-    setter on the item, updating the bound widgets in place
+    setter on the item, updating the bound widgets in place; a root publish with
+    no structural change is a no-op for the bar (the rebuild is revision-gated)
   - Structural changes (add/remove actions): call rootItem.NewDataAvaliable()
-    for the full rebuild (safe from any goroutine)
+    for the full rebuild (safe from any goroutine); a same-content SetActions
+    rewrite is a structural write and still rebuilds
   - When done: call ribbon.Dispose() to release resources and stop listening
 */
 type Ribbon struct {
@@ -121,6 +126,16 @@ type Ribbon struct {
 	item           *ActionItem
 	disposed       atomic.Bool // set by Dispose; a disposed ribbon never rebuilds
 	rebuildPending atomic.Bool // coalesces queued rebuilds; see NewDataReader
+
+	// lastStructRev caches the root's SubtreeRevision at the last real rebuild.
+	// UI-goroutine-only (read/written in applyRebuild, seeded in the
+	// constructor). applyRebuild skips buildContent when a root publish leaves
+	// it unchanged — a property-only publish that the bound MiniWidget /
+	// FlexButton listeners already applied in place. Do NOT replace this with a
+	// child-pointer diff: a deep mutate + root publish keeps the pointers
+	// equal, and a same-content SetActions rewrite must still rebuild (the
+	// revision counts structural WRITES, not content).
+	lastStructRev uint64
 
 	maxSize, headerSize float32
 	lines, cols         int
@@ -178,6 +193,11 @@ func NewRibbonFromActionItem(item *ActionItem, maxSize, headerSize float32, line
 	}
 
 	rib.buildContent()
+	if item != nil {
+		// Seed the structural-revision baseline for the just-built tree so the
+		// first property-only root publish correctly reads as "no rebuild".
+		rib.lastStructRev = item.SubtreeRevision()
+	}
 
 	rib.tabItem = *container.NewTabItem(name, container.NewHScroll(rib.container))
 
@@ -302,12 +322,21 @@ func (rib *Ribbon) NewDataReader() bool {
 	return rib.IsListening()
 }
 
-// applyRebuild is the coalesced UI-goroutine half of a root publish: rebuild,
-// sync the tab title, then invalidate the bar. Container Add/RemoveAll repaint
-// nothing upward (v2.7.4), so a shrink would ghost the removed groups and a
-// grown bar would not reflow its ancestors: the canvas.Refresh pair is the
-// whole-bar invalidation (detached-safe no-ops when neither the container nor
-// the widget is on a canvas yet — see the MiniWidget 4ad4fca show-edge rule).
+// applyRebuild is the coalesced UI-goroutine half of a root publish. It first
+// classifies the publish by structural revision: if the root's SubtreeRevision
+// is unchanged since the last rebuild, this is a PROPERTY-ONLY publish — every
+// bound MiniWidget/FlexButton already applied the change through its own
+// listener, so buildContent is SKIPPED entirely (no teardown, no reallocation)
+// and only the shared TabItem title is synced. A structural write anywhere in
+// the tree bumps the revision, so any real add/remove/same-content-rewrite
+// takes the rebuild path.
+//
+// On a real rebuild the canvas.Refresh pair is the whole-bar invalidation:
+// Container Add/RemoveAll repaint nothing upward (v2.7.4), so a shrink would
+// ghost the removed groups and a grown bar would not reflow its ancestors
+// (detached-safe no-ops when neither the container nor the widget is on a
+// canvas yet — see the MiniWidget 4ad4fca show-edge rule). The skip path needs
+// no invalidation because no geometry changed.
 func (rib *Ribbon) applyRebuild() {
 	rib.rebuildPending.Store(false) // clear at TOP: anything landing after this re-enqueues
 	// disposed: a rebuild queued before Dispose is inert (the real guard —
@@ -318,10 +347,18 @@ func (rib *Ribbon) applyRebuild() {
 	if rib.disposed.Load() || rib.item == nil {
 		return
 	}
-	rib.buildContent()
+
+	// The tab title is not a structural concern: keep the shared TabItem in
+	// sync on EVERY publish (the parent Tabs header repaints on its own next
+	// refresh — the Ribbon holds no Tabs reference).
 	rib.tabItem.Text = rib.item.name
-	canvas.Refresh(rib.container)
-	canvas.Refresh(rib)
+
+	if rev := rib.item.SubtreeRevision(); rev != rib.lastStructRev {
+		rib.lastStructRev = rev
+		rib.buildContent()
+		canvas.Refresh(rib.container)
+		canvas.Refresh(rib)
+	}
 }
 
 // buildMiniWidget creates a MiniWidget for an ActionItem2.

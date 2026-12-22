@@ -44,6 +44,13 @@ type ActionableMenuItem struct {
 	subActionableMenuItems []*ActionableMenuItem
 
 	mItem *fyne.MenuItem
+
+	// rootListener is the shared menu/root listener (an *ActionableMenu) that
+	// the constructor's rootItem recursion registers on every bound item. It is
+	// kept here so a structural rebuild (rebuildStructure) can re-register that
+	// propagation listener on newly created children — without it an appended
+	// subtree would stop reaching the menu after the first rebuild (M13).
+	rootListener dataconnector.DataListener
 }
 
 /*
@@ -61,7 +68,8 @@ only the item itself is used as a listener in the current implementation.
 */
 func NewActionableMenuItem(item *ActionItem, parentItem dataconnector.DataListener, rootItem dataconnector.DataListener) *ActionableMenuItem {
 	ami := &ActionableMenuItem{
-		mActionItem: item,
+		mActionItem:  item,
+		rootListener: rootItem,
 	}
 
 	ami.mItem = fyne.NewMenuItem(item.name, nil)
@@ -96,6 +104,11 @@ func NewActionableMenuItem(item *ActionItem, parentItem dataconnector.DataListen
 // NewDataReader implements the DataListener interface.
 // Updates the menu item from the current state of the associated ActionItem2.
 // Returns false if the listener should be removed (not listening anymore).
+//
+// THREADING (M4, still OPEN until Arc 2): this mutates the shared fyne.MenuItem
+// data on the PUBLISHER's goroutine — menu-bound publishes must run on the UI
+// goroutine until the fyne.Do + pending-coalescing marshalling (the Ribbon
+// R1/P0-6 pattern) lands in the menu arc.
 func (ami *ActionableMenuItem) NewDataReader() bool {
 	if !ami.IsListening() {
 		return false
@@ -131,6 +144,59 @@ func (ami *ActionableMenuItem) NewDataReader() bool {
 		}
 	}
 	return true
+}
+
+// rebuildStructure recreates this item's child ActionableMenuItem set from the
+// CURRENT subActions of its ActionItem (Arc 1, M13): the frozen-at-construction
+// child set is the whole reason appended children never appeared and removed
+// ones lingered. Each stale child is detached (its shared rootListener removed
+// from the whole outgoing subtree) and disposed (it stops listening to its
+// ActionItem), then the current children are rebuilt and re-registered — the
+// shared rootListener is threaded through so nested structural publishes keep
+// reaching the menu. Detaching the rootListener FIRST is what keeps exactly one
+// am registration per live item across rebuilds: the recreated constructors
+// re-add it, and AddListener does NOT dedupe, so a detach-free rebuild would
+// accumulate one am per rebuild on every retained item.
+// The parent fyne.MenuItem keeps its identity; only its child set is refreshed.
+// The ChildMenu container follows the constructor shape (present iff there are
+// children); populating it is M1, still open for Arc 2.
+//
+// THREADING (M4, still OPEN until Arc 2): runs on the publisher's goroutine via
+// the menu reader — menu-bound publishes must stay on the UI goroutine.
+func (ami *ActionableMenuItem) rebuildStructure() {
+	for _, o := range ami.subActionableMenuItems {
+		o.detachRootListener(ami.rootListener)
+		o.Dispose()
+	}
+	ami.subActionableMenuItems = nil
+
+	for _, o := range ami.mActionItem.subActions {
+		ami.subActionableMenuItems = append(ami.subActionableMenuItems,
+			NewActionableMenuItem(o, ami, ami.rootListener))
+	}
+
+	if len(ami.subActionableMenuItems) > 0 {
+		if ami.mItem.ChildMenu == nil {
+			ami.mItem.ChildMenu = fyne.NewMenu("")
+			ami.mItem.ChildMenu.Items = []*fyne.MenuItem{}
+		}
+	} else {
+		ami.mItem.ChildMenu = nil
+	}
+}
+
+// detachRootListener removes the shared propagation listener from every ActionItem
+// in this subtree. RemoveListener drops every matching registration, so a shared
+// item reached from several parents is fully detached and each live edge re-adds
+// exactly one on the rebuild. The ami's OWN listener on its item is removed
+// separately by Dispose.
+func (ami *ActionableMenuItem) detachRootListener(rootListener dataconnector.DataListener) {
+	if rootListener != nil && ami.mActionItem != nil {
+		ami.mActionItem.RemoveListener(rootListener)
+	}
+	for _, o := range ami.subActionableMenuItems {
+		o.detachRootListener(rootListener)
+	}
 }
 
 // getItems returns the menu items for this ActionableMenuItem2 and its children.

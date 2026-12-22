@@ -95,9 +95,9 @@ func r12LivePopup(t *testing.T, win fyne.Window) *widget.PopUpMenu {
 	return pm
 }
 
-// TestR12RebuildDismissesOpenSubmenu (RED before R2): a root publish while a
-// submenu popup is open must not leave a visible popup whose ActionableMenu
-// the rebuild just disposed (stale menu + overlay retention).
+// TestR12RebuildDismissesOpenSubmenu (RED before R2): a structural root publish
+// while a submenu popup is open must not leave a visible popup whose
+// ActionableMenu the rebuild just disposed (stale menu + overlay retention).
 func TestR12RebuildDismissesOpenSubmenu(t *testing.T) {
 	win := r12Window(t)
 	rib, root, b1, _ := r12Tree(t, win)
@@ -108,7 +108,7 @@ func TestR12RebuildDismissesOpenSubmenu(t *testing.T) {
 		t.Fatal("harness: tapping the submenu button did not open a popup")
 	}
 
-	root.NewDataAvaliable() // structural-style publish: full rebuild
+	root.SetActions(root.subActions...) // structural write (bumps revision): full rebuild
 
 	if n := r12OverlayCount(win); n != 0 {
 		t.Errorf("rebuild left %d overlay(s) open over the disposed menu tree; want 0", n)
@@ -298,7 +298,7 @@ func TestR12MenuCountBoundedAcrossRebuilds(t *testing.T) {
 		t.Fatal("harness: tree built no submenu menus")
 	}
 	for i := 0; i < 4; i++ {
-		root.NewDataAvaliable()
+		root.SetActions(root.subActions...) // structural write: real rebuild each pass
 	}
 	if got := len(rib.menus); got != len(gen0) {
 		t.Errorf("live submenu menus = %d after 4 rebuilds, want %d (one build's worth)", got, len(gen0))
@@ -346,6 +346,77 @@ func TestR12RootShapeSemantics(t *testing.T) {
 	}
 }
 
+// TestR12PropertyOnlyPublishSkipsRebuild (RED before Arc 1): a root publish
+// that carries NO structural change is a property-only publish — the bound
+// MiniWidget/FlexButton listeners already applied it in place, so buildContent
+// must be skipped entirely and the live generation kept. This is the whole-bar
+// equivalent of the FlexButton/MiniWidget "no-change publish is cheap" gates:
+// Disable/Enable-type presses must not tear down and rebuild the bar.
+//
+// The root's SUBTREE revision is the signal (structural writes anywhere bump
+// it; property setters never do). It is RED on the pre-Arc-1 ribbon, which
+// rebuilt on every root publish regardless of kind.
+func TestR12PropertyOnlyPublishSkipsRebuild(t *testing.T) {
+	win := r12Window(t)
+	rib, root, _, _ := r12Tree(t, win)
+	t.Cleanup(rib.Dispose)
+
+	group := root.subActions[0]
+	live := rib.container.Objects[0]
+
+	group.Disable(true)     // property write: never bumps the revision
+	root.NewDataAvaliable() // root publish, structurally inert
+
+	if got := rib.container.Objects[0]; got != live {
+		t.Errorf("property-only publish rebuilt the bar: Objects[0] %p -> %p", live, got)
+	}
+	if mw, ok := live.(*MiniWidget); ok && mw.disposed.Load() {
+		t.Error("property-only publish disposed the live MiniWidget; buildContent was not skipped")
+	}
+}
+
+// TestR12PropertyOnlySyncsTabTitle (pin, Arc 1): the skip path still keeps the
+// shared TabItem title in sync with a root rename, because the Ribbon holds the
+// TabItem pointer the parent Tabs shows (the header repaints on its own next
+// refresh — documented). buildContent is skipped, but the title is not a
+// structural concern.
+func TestR12PropertyOnlySyncsTabTitle(t *testing.T) {
+	win := r12Window(t)
+	rib, root, _, _ := r12Tree(t, win)
+	t.Cleanup(rib.Dispose)
+
+	live := rib.container.Objects[0]
+	root.SetName("Home2") // property-only publish on the root
+
+	if got := rib.GetTabItem().Text; got != "Home2" {
+		t.Errorf("tab text after property-only root rename = %q, want %q", got, "Home2")
+	}
+	if rib.container.Objects[0] != live {
+		t.Error("property-only root rename rebuilt the bar; want the skip path")
+	}
+}
+
+// TestR12StructuralPublishStillRebuilds (pin, Arc 1): a same-content
+// SetActions rewrite IS a structural write — it bumps the revision even though
+// the child pointers are unchanged — so the bar must rebuild (the
+// deep-mutate/rewrite shape the model documents). Guards the "counts WRITES"
+// half of the contract against a future content-diff "simplification".
+func TestR12StructuralPublishStillRebuilds(t *testing.T) {
+	win := r12Window(t)
+	rib, root, _, _ := r12Tree(t, win)
+	t.Cleanup(rib.Dispose)
+
+	live := rib.container.Objects[0]
+	root.SetActions(root.subActions...) // same children, structural write
+
+	if rib.container.Objects[0] == live {
+		t.Error("same-content SetActions did not rebuild; the revision counts writes, not content")
+	}
+	if mw, ok := live.(*MiniWidget); ok && !mw.disposed.Load() {
+		t.Error("structural publish kept the old MiniWidget alive; rebuild did not run")
+	}
+}
+
 // TestR12DisposedReaderInert (pin, must survive the fyne.Do rework): a reader
 // call on a disposed ribbon reports false and never touches the tree; a queued
 // or post-dispose publish cannot resurrect a rebuild.
@@ -377,7 +448,7 @@ func TestR12ReaderCoalescingFlag(t *testing.T) {
 	t.Cleanup(rib.Dispose)
 
 	gen1mw := rib.container.Objects[0].(*MiniWidget)
-	root.NewDataAvaliable()
+	root.SetActions(root.subActions...) // structural write: forces a rebuild to pin
 
 	if rib.rebuildPending.Load() {
 		t.Error("rebuildPending left set after an inline applyRebuild — flag not cleared at closure top")
@@ -411,6 +482,46 @@ func TestR12WorkerPublishRebuilds(t *testing.T) {
 	}
 	if got := len(rib.container.Objects); got != 2 {
 		t.Errorf("after worker rebuild: %d groups, want 2", got)
+	}
+}
+
+// TestR12RemovalNetZeroRebuilds (RED before the Arc-1 cancellation fix): a
+// SetActions that DROPS a child carrying prior structural revisions must still
+// rebuild. With a naive ++ bump the writer's +1 cancels the removed child's own
+// subtree revision, the root's SubtreeRevision returns to the cached value, and
+// the gate wrongly treats the removal as property-only and ghosts the outgoing
+// group. SetActions now absorbs the outgoing children's revisions so the tree
+// sum can only increase — this pins that the removal is detected.
+func TestR12RemovalNetZeroRebuilds(t *testing.T) {
+	win := r12Window(t)
+	icon := []fyne.Resource{theme.DocumentIcon()}
+	leaf := func(n string) *ActionItem {
+		return NewActionItem(n, n, false, false, icon, false, false, false, 0, func(int) {}, nil)
+	}
+	// G carries one prior structural write (AppendActions -> structRev 1), so
+	// dropping it nets the subtree sum back to the cached value under a naive ++.
+	g := NewActionItem("G", "g", false, true, icon, false, false, false, 0, nil,
+		[]*ActionItem{leaf("g1")})
+	g.AppendActions(leaf("g2"))
+	h := NewActionItem("H", "h", false, true, icon, false, false, false, 0, nil,
+		[]*ActionItem{leaf("h1")})
+	root := NewActionItem("R", "r", false, false, icon, false, false, false, 0, nil,
+		[]*ActionItem{g, h})
+
+	rib := NewRibbonFromActionItem(root, 76., 20., 3, 2, nil, win)
+	t.Cleanup(rib.Dispose)
+	if got := len(rib.container.Objects); got != 2 {
+		t.Fatalf("harness: %d groups, want 2", got)
+	}
+	g0 := rib.container.Objects[0]
+
+	root.SetActions(h) // drop the rev-carrying G: the naive net-zero case
+
+	if got := len(rib.container.Objects); got != 1 {
+		t.Errorf("net-zero removal did not rebuild: %d groups remain (G ghosted); want 1", got)
+	}
+	if rib.container.Objects[0] == g0 {
+		t.Error("net-zero removal kept the outgoing group pointer; buildContent was skipped")
 	}
 }
 
@@ -455,9 +566,12 @@ func BenchmarkRibbonBuild(b *testing.B) {
 	}
 }
 
-// BenchmarkRibbonRebuild prices the rebuild-per-root-publish model (the
-// teardown + rebuild of the identical tree, inline under the test driver —
-// the CPU the R1 coalescing amortizes across publish bursts).
+// BenchmarkRibbonRebuild prices the rebuild path — the teardown + rebuild of the
+// identical tree triggered by a STRUCTURAL write (inline under the test driver;
+// the CPU the R1 coalescing amortizes across publish bursts). Arc 1 gated the
+// rebuild on the structural revision, so a bare publish no longer rebuilds:
+// this loop must bump the revision each pass (same-content SetActions rewrite)
+// to keep pricing the full rebuild.
 func BenchmarkRibbonRebuild(b *testing.B) {
 	a := test.NewApp()
 	defer a.Quit()
@@ -471,6 +585,27 @@ func BenchmarkRibbonRebuild(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		root.NewDataAvaliable()
+		root.SetActions(root.subActions...) // structural write: full rebuild
+	}
+}
+
+// BenchmarkRibbonPublishPropertyOnly prices the Arc 1 skip path: a root publish
+// with no structural change (revision unchanged) must skip buildContent and run
+// in ~0 allocations, against the ~38k of BenchmarkRibbonRebuild. This is the
+// cost of a Disable/Enable-type press that used to tear the whole bar down.
+func BenchmarkRibbonPublishPropertyOnly(b *testing.B) {
+	a := test.NewApp()
+	defer a.Quit()
+	win := test.NewWindow(nil)
+	defer win.Close()
+
+	root := r12BenchTree()
+	rib := NewRibbonFromActionItem(root, 76., 20., 3, 2, nil, win)
+	defer rib.Dispose()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		root.NewDataAvaliable() // property-only publish: revision-gated skip
 	}
 }

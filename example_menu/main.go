@@ -17,9 +17,13 @@
 // only. ActionableMenu2 keeps its other role — the in-canvas popup menus
 // the Ribbon and FlexButton submenus use (see example_ribbon).
 //
-// Known current gaps this example reproduces honestly (backlog M-findings):
-// M13 — structural changes after startup never reach the built menu;
-// M1  — isContainer items would render an empty submenu (this tree uses
+// Structure and properties are both live (backlog Arc 1): a structural
+// AppendActions/SetActions rebuilds the menu's item tree in place so added
+// children appear and removed ones drop out. The native bar is torn down only
+// when the item SET changes (a structural write, or Hide/Show); a rename/
+// disable/state press mutates the shared item live and skips the bar rebuild.
+// One honest gap stays for Arc 2:
+// M1 — isContainer items would render an empty submenu (this tree uses
 // non-container groups, whose children flatten inline in menus).
 // (M12 — menu-bar titles blanked by the first publish — fixed 2026-12-21.)
 //
@@ -153,7 +157,7 @@ func main() {
 	// --- Shared live controls (drive the same items the menu shows) --------
 
 	controls := widget.NewCard("Shared tree controls",
-		"these mutate the items the menu bar is built from — property updates reach the menu live", container.NewHBox(
+		"these mutate the items the menu bar is built from — property and structural updates both reach the menu live", container.NewHBox(
 			container.NewVBox(
 				widget.NewLabelWithStyle("Properties", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 				widget.NewButton("Disable Open", func() { openItem.Disable(true); log("Open: Disable(true)") }),
@@ -168,11 +172,16 @@ func main() {
 			container.NewVBox(
 				widget.NewLabelWithStyle("State & structure", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 				widget.NewButton("Cycle Mute state", func() { toggleItem.SetState((toggleItem.GetState() + 1) % 2) }),
-				widget.NewButton("Add 'Late' to File (M13 repro)", func() {
+				widget.NewButton("Add 'Late' to File", func() {
 					fileGroup.AppendActions(wesktop.NewActionItem("Late", "added late", false, false,
 						icon, false, false, false, 0, func(int) { log("triggered: Late") }, nil))
 					root.NewDataAvaliable()
-					log("AppendActions + root publish: the MENU keeps its old items (M13)")
+					log("AppendActions: 'Late' now reaches the File menu (structural update lands)")
+				}),
+				widget.NewButton("Replace File children", func() {
+					fileGroup.SetActions(newItem, openItem)
+					root.NewDataAvaliable()
+					log("SetActions: File now shows only New/Open — the Export group dropped out")
 				}),
 				widget.NewButton("Reset demo state", func() {
 					openItem.SetName("Open")
@@ -195,9 +204,11 @@ func main() {
 				"Role split by design: ActionableMenu2 feeds the in-canvas popup menus\n"+
 				"(Ribbon/FlexButton submenus — see example_ribbon), while the app menu\n"+
 				"bar uses this native fyne.MainMenu path.\n\n"+
-				"Known current gaps (audit 2026-12-21, backlog):\n"+
-				"+ M13 — structure is frozen at startup; 'Add Late' above never shows\n"+
-				"  and removed siblings linger until hidden.\n"+
+				"Structure is live too (backlog Arc 1): 'Add Late' and 'Replace File\n"+
+				"children' above reach the menu immediately, and the bar is torn down\n"+
+				"only when the item set changes (structural edits or hide/show) — a\n"+
+				"rename/disable/state press updates live without rebuilding the bar.\n"+
+				"Still open for Arc 2:\n"+
 				"+ M1  — isContainer groups would show an EMPTY submenu; this tree\n"+
 				"  uses non-container groups, which flatten their children inline.\n"+
 				"+ WASM/mobile have no application menu bar — run this natively."))

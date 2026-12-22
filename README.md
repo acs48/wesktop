@@ -321,10 +321,12 @@ How the model maps to the UI:
 - a child that is a **container** (`isContainer`) or that has more
   sub-actions than the `lines` threshold renders as a button opening a
   **popup submenu** — submenus nest arbitrarily deep;
-- the ribbon listens to the **root** item: whenever the root publishes,
-  the whole bar is rebuilt and the outgoing subtree (MiniWidgets,
-  FlexButtons, submenu menus) is disposed, so nothing accumulates across
-  rebuilds;
+- the ribbon listens to the **root** item, and the rebuild is **structural-
+  revision-gated**: only a root publish that carries a structural change
+  (`SetActions`/`AppendActions` somewhere in the tree) rebuilds the whole bar
+  and disposes the outgoing subtree (MiniWidgets, FlexButtons, submenu menus),
+  so nothing accumulates across rebuilds; a property-only root publish is a
+  no-op for the bar (the bound widgets already updated in place);
 - **root publishes are safe from any goroutine**: the rebuild (construction
   + teardown) is marshalled through `fyne.Do` onto the UI goroutine and
   coalesced, so a burst of publishes collapses into one rebuild (same
@@ -418,20 +420,26 @@ action.Disable(true)              // grey out
 action.Hide(true)                 // remove from view
 ```
 
-Structural changes notify that item's own listeners; a rebuilt ribbon
-additionally wants a root publish (see [Ribbon](#ribbon)):
+Structural changes notify that item's own listeners; a rebuilt ribbon/menu
+additionally wants a root publish (see [Ribbon](#ribbon)). The rebuild is
+gated on a structural-revision counter that only `SetActions`/`AppendActions`
+bump, so a property-only root publish costs nothing:
 
 ```go
 group.AppendActions(leaf1, leaf2) // append sub-actions
 group.SetActions(leaf3)           // replace the whole child list
-rootItem.NewDataAvaliable()       // full rebuild of bars/menus on the root
+rootItem.NewDataAvaliable()       // rebuild bars/menus (structural changes only)
 ```
 
 #### ActionableMenu
 
 Turns an `ActionItem` hierarchy into a plain `*fyne.Menu` that stays bound to
-the items — property updates (rename, disabled, hidden, state icon) reach the
-menu live. Two roles by design:
+the items. Two roles by design. Updates are live and the expensive menu-bar
+rebuild is minimized: a **field** change (rename, disabled, state icon) mutates
+the bound item in place with no bar rebuild; a **membership** change (hidden —
+add/remove an entry) or a **structural** change (`SetActions`/`AppendActions`,
+which rebuilds the menu's item tree so added children appear and removed ones
+disappear) refreshes the bar so the visible set is current.
 
 ```go
 // app menu bar (native path: OS bar on macOS, Fyne bar on Windows/Linux)

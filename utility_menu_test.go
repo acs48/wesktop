@@ -15,15 +15,19 @@ import (
 )
 
 // ActionableMenu / ActionableMenuItem audit harness (2026-12-21 phase 1 —
-// backlog M-findings). NO production code is asserted to be correct here:
-// the *_PIN tests document the CURRENT truth (including the broken
-// behaviors) so a later revision cannot change them by accident, and the
-// skip-guarded TestMenuExpected* tests carry the CORRECT expectations —
-// un-skip them in the menu revision session to go red-then-green.
+// backlog M-findings; Arc 1 landed the structural-revision fix).
+// The *_PIN tests document the CURRENT truth (including the still-open broken
+// behaviors M1/M6) so a later revision cannot change them by accident; the
+// TestMenuExpected* tests carry the CORRECT expectations. M13 (structural
+// propagation) is FIXED in Arc 1 — TestMenuExpectedStructuralChangePropagates
+// is un-skipped and TestMenuStructuralChangeDropped_PIN was replaced by
+// TestMenuRebuildOnStructure_PIN; M12a (no bar refresh on property writes) is
+// FIXED (TestMenuPropertyOnlyNoBarRefresh). M1/M6 stay skip-guarded for Arc 2.
 //
-// Menu threading (M4): both listeners mutate fyne.MenuItem data and call
-// Menu.Refresh() on the PUBLISHER's goroutine — off-UI publishes must be
-// treated as UI-thread operations until the fyne.Do marshalling lands.
+// Menu threading (M4): both listeners mutate fyne.MenuItem data and (on a real
+// structural change) call Menu.Refresh() on the PUBLISHER's goroutine —
+// off-UI publishes must be treated as UI-thread operations until the fyne.Do
+// marshalling lands (Arc 2).
 
 func menuLeaf(t *testing.T, name string) *ActionItem {
 	t.Helper()
@@ -152,42 +156,56 @@ func TestMenuActionUsesLiveState(t *testing.T) {
 
 // --- current-truth pins for the audit findings (see backlog) ---------------
 
-// TestMenuStructuralChangeDropped_PIN documents M13: the ami child set is
-// frozen at construction, so AppendActions + publish never adds menu items
-// and removals never drop them (only Hide works).
-func TestMenuStructuralChangeDropped_PIN(t *testing.T) {
-	am, fileGroup, _, _, _ := menuTree(t)
+// TestMenuRebuildOnStructure_PIN (Arc 1, replaces the M13
+// TestMenuStructuralChangeDropped_PIN tripwire): the structural-revision gate
+// rebuilds the ami subtree in place, so a structural publish produces a FRESH
+// fyne.MenuItem for a surviving child (proving the ami set was rebuilt, not just
+// re-collected) while a property-only publish keeps the same pointer. The old M13
+// pin (frozen set) is retired with the fix.
+func TestMenuRebuildOnStructure_PIN(t *testing.T) {
+	am, fileGroup, newItem, _, _ := menuTree(t)
 
-	before := len(am.Menu.Items)
-	fileGroup.AppendActions(menuLeaf(t, "Late"))
-	if len(am.Menu.Items) == before {
-		t.Log("M13 confirmed: appended item did not reach the menu")
-	} else {
-		t.Errorf("M13 pin broken: structure CHANGED the menu (%d -> %d items); "+
-			"update this pin together with the M13 fix", before, len(am.Menu.Items))
-	}
-
-	fileGroup.SetActions(menuLeaf(t, "New"))
-	after := false
+	// The live fyne.MenuItem that "New" maps to today (shared pointer).
+	var before *fyne.MenuItem
 	for _, it := range am.Menu.Items {
-		if it.Label == "New" && it.IsSeparator == false {
-			after = true
+		if !it.IsSeparator && it.Label == "New" {
+			before = it
 		}
 	}
-	if !after {
-		t.Error("harness: New should still be present")
+	if before == nil {
+		t.Fatal("harness: New missing from the fresh menu")
 	}
-	// The replaced-away siblings (Open/Export children) STILL show — the
-	// frozen ami set cannot forget them (documented current behavior).
-	stillThere := 0
+
+	// Property-only publish: the shared item persists (same pointer), just its
+	// data refreshes in place.
+	newItem.SetName("New") // no-op rename keeps the label stable
+	same := false
 	for _, it := range am.Menu.Items {
-		if it.Label == "Open" || it.Label == "PDF" || it.Label == "XML" {
-			stillThere++
+		if !it.IsSeparator && it.Label == "New" {
+			same = it == before
 		}
 	}
-	if stillThere == 0 {
-		t.Errorf("M13 pin broken: removed siblings vanished from the menu; "+
-			"update this pin together with the M13 fix (got %v)", menuLabels(am))
+	if !same {
+		t.Error("property-only publish rebuilt the item subtree; want the same pointer")
+	}
+
+	// Structural publish: the subtree is rebuilt, so "New" is a fresh pointer.
+	fileGroup.AppendActions(menuLeaf(t, "Later"))
+	after := (*fyne.MenuItem)(nil)
+	for _, it := range am.Menu.Items {
+		if !it.IsSeparator && it.Label == "New" {
+			after = it
+		}
+	}
+	if after == nil {
+		t.Fatal("structural rebuild dropped the surviving child New")
+	}
+	if after == before {
+		t.Error("structural publish did not rebuild the ami subtree: New kept the " +
+			"same fyne.MenuItem pointer; rebuildStructure was skipped")
+	}
+	if !containsMenuLabel(am.Menu.Items, "Later") {
+		t.Error("appended child did not appear after the structural rebuild")
 	}
 }
 
@@ -264,6 +282,81 @@ func TestMenuLabelStickyAfterPublish(t *testing.T) {
 	}
 }
 
+// TestMenuPropertyOnlyNoBarRefresh (M12a, Arc 1): a property-only publish must
+// NOT call Menu.Refresh() — that rebuilds the entire native bar through
+// SetMainMenu (the M12 title-wipe family), so doing it on a no-op property write
+// is pure churn. The barRefreshes seam counts Menu.Refresh calls: it stays flat
+// across property publishes while the shared items still update live, and moves
+// once a real structural change forces a rebuild.
+func TestMenuPropertyOnlyNoBarRefresh(t *testing.T) {
+	am, fileGroup, _, openItem, _ := menuTree(t)
+
+	base := am.barRefreshes
+
+	var open *fyne.MenuItem
+	for _, it := range am.Menu.Items {
+		if !it.IsSeparator && it.Label == "Open" {
+			open = it
+		}
+	}
+	if open == nil {
+		t.Fatal("harness: Open item not found")
+	}
+
+	openItem.SetName("Open doc")
+	openItem.Disable(true)
+	openItem.SetState(0)
+	if got := am.barRefreshes - base; got != 0 {
+		t.Errorf("property-only publishes triggered %d bar refreshes, want 0 (M12a)", got)
+	}
+	// The item still tracks the properties live through the shared pointer.
+	if open.Label != "Open doc" || !open.Disabled {
+		t.Errorf("item did not refresh live: label=%q disabled=%v", open.Label, open.Disabled)
+	}
+
+	fileGroup.AppendActions(menuLeaf(t, "Late"))
+	if got := am.barRefreshes - base; got != 1 {
+		t.Errorf("structural publish triggered %d bar refreshes, want exactly 1", got)
+	}
+}
+
+// TestMenuHideTriggersBarRefresh (regression, native menu bar): the persistent
+// menu-bar submenu is built ONCE by Fyne (menuBarItem.Child + widget.NewMenu/
+// setMenu snapshot the *fyne.Menu.Items), so a membership change — Hide/Show —
+// is invisible to the bar until Menu.Refresh() rebuilds it via SetMainMenu. The
+// M12a skip must therefore still refresh when the item set changes, even though
+// Hide is a property write that leaves the structural revision untouched. Rename/
+// disable/state mutate the SHARED *fyne.MenuItem the submenu already wraps, so
+// they stay on the skip path (TestMenuPropertyOnlyNoBarRefresh); Hide does not,
+// so it must bump barRefreshes (the seam that stands in for SetMainMenu).
+func TestMenuHideTriggersBarRefresh(t *testing.T) {
+	am, _, newItem, _, _ := menuTree(t)
+
+	hasNew := func() bool { return containsMenuLabel(am.Menu.Items, "New") }
+	if !hasNew() {
+		t.Fatal("harness: New missing from the fresh menu")
+	}
+
+	base := am.barRefreshes
+
+	newItem.Hide(true)
+	if hasNew() {
+		t.Error("Hide(true) did not drop New from Menu.Items")
+	}
+	if got := am.barRefreshes - base; got != 1 {
+		t.Errorf("Hide(true) triggered %d bar refreshes, want 1 — the native bar "+
+			"caches its submenu items and needs Menu.Refresh to drop a hidden item", got)
+	}
+
+	newItem.Hide(false)
+	if !hasNew() {
+		t.Error("Hide(false) did not restore New")
+	}
+	if got := am.barRefreshes - base; got != 2 {
+		t.Errorf("Hide(false) total refreshes = %d, want 2 (membership change both ways)", got)
+	}
+}
+
 // TestMenuDisposeFreezesUpdates (pin): Dispose stops the whole ami tree —
 // later publishes sweep the dead listeners and freeze the menu data.
 func TestMenuDisposeFreezesUpdates(t *testing.T) {
@@ -285,14 +378,99 @@ func TestMenuDisposeFreezesUpdates(t *testing.T) {
 	}
 }
 
+func containsMenuLabel(items []*fyne.MenuItem, label string) bool {
+	for _, it := range items {
+		if !it.IsSeparator && it.Label == label {
+			return true
+		}
+	}
+	return false
+}
+
+// TestMenuNoListenerRegistrationGrowthAcrossRebuilds (Arc 1): rebuildStructure
+// recreates the ami child set on every structural publish. If it does not detach
+// the shared rootListener (am) from the OLD subtree first, the recreated
+// constructor re-adds one more am to each retained item, so a single property
+// publish runs the menu reader once per accumulated registration (AddListener
+// does not dedupe). This pins that one publish = one reader pass regardless of
+// how many structural rebuilds preceded it.
+func TestMenuNoListenerRegistrationGrowthAcrossRebuilds(t *testing.T) {
+	am, fileGroup, _, openItem, _ := menuTree(t)
+
+	for i := 0; i < 3; i++ {
+		fileGroup.SetActions(fileGroup.subActions...) // structural rebuild, same children
+	}
+
+	before := am.readerPasses
+	openItem.SetName("Open doc") // ONE property publish on a retained child
+	if got := am.readerPasses - before; got != 1 {
+		t.Errorf("one property publish ran the menu reader %d times, want 1 — "+
+			"rebuildStructure accumulated am registrations on the retained item", got)
+	}
+}
+
 // --- expected behavior: skip-guarded, RED until the menu revision -----------
 
 func TestMenuExpectedContainerSubmenuPopulates(t *testing.T) {
 	t.Skip("M1 (RED pending menu revision): isContainer ChildMenu must populate and track grow/shrink — un-skip with the fix")
 }
 
+// TestMenuRemovalNetZeroPropagates (RED before the Arc-1 cancellation fix):
+// dropping a menu child that itself carries prior structural revisions must
+// still rebuild the menu. A naive ++ bump on SetActions lets the removed child's
+// own subtree revision cancel the +1, returning the wrapper root's
+// SubtreeRevision to the cached value and skipping the rebuild, so the removed
+// children ghost in the menu. SetActions absorbing the outgoing child revisions
+// keeps the sum monotonic and makes the removal visible.
+func TestMenuRemovalNetZeroPropagates(t *testing.T) {
+	pdf := menuLeaf(t, "PDF")
+	export := NewActionItem("Export", "export group", false, false,
+		[]fyne.Resource{theme.MediaRecordIcon()}, false, false, false, 0, nil,
+		[]*ActionItem{pdf})
+	export.AppendActions(menuLeaf(t, "XML")) // export.structRev = 1 (carries a prior write)
+	fileGroup := NewActionItem("File", "file group", false, false,
+		[]fyne.Resource{theme.FolderOpenIcon()}, false, false, false, 0, nil,
+		[]*ActionItem{menuLeaf(t, "New"), export})
+	am := NewActionableMenu2(fileGroup)
+
+	if !containsMenuLabel(am.Menu.Items, "XML") {
+		t.Fatal("harness: Export's XML child missing from the fresh menu")
+	}
+
+	fileGroup.SetActions(menuLeaf(t, "Renamed")) // drop New + the rev-carrying export
+
+	if containsMenuLabel(am.Menu.Items, "PDF") || containsMenuLabel(am.Menu.Items, "XML") {
+		t.Errorf("net-zero removal did not propagate: removed Export children still in menu: %v", menuLabels(am))
+	}
+	if !containsMenuLabel(am.Menu.Items, "Renamed") {
+		t.Errorf("replacement child missing after net-zero removal: %v", menuLabels(am))
+	}
+}
+
 func TestMenuExpectedStructuralChangePropagates(t *testing.T) {
-	t.Skip("M13 (RED pending menu revision): AppendActions/SetActions must add/drop menu items — un-skip with the fix")
+	am, fileGroup, _, _, _ := menuTree(t)
+
+	// Append: a child added after construction must reach the flattened menu.
+	fileGroup.AppendActions(menuLeaf(t, "Late"))
+	if !containsMenuLabel(am.Menu.Items, "Late") {
+		t.Errorf("appended child did not reach the menu: items = %v", menuLabels(am))
+	}
+
+	// Replace: dropped siblings must disappear, the survivor and the other
+	// top-level group stay. (NewActionableMenu2 wrapper publishes on fileGroup;
+	// the menu is a listener across the bound subtree, so it sees the bump.)
+	fileGroup.SetActions(menuLeaf(t, "Renamed"))
+	if containsMenuLabel(am.Menu.Items, "Open") ||
+		containsMenuLabel(am.Menu.Items, "PDF") ||
+		containsMenuLabel(am.Menu.Items, "XML") {
+		t.Errorf("replaced-away siblings still in the menu: items = %v", menuLabels(am))
+	}
+	if !containsMenuLabel(am.Menu.Items, "Renamed") {
+		t.Errorf("replacement child not in the menu: items = %v", menuLabels(am))
+	}
+	if !containsMenuLabel(am.Menu.Items, "Edit") {
+		t.Errorf("untouched top-level group vanished: items = %v", menuLabels(am))
+	}
 }
 
 func TestMenuExpectedNegativeStateSafe(t *testing.T) {

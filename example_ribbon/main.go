@@ -182,11 +182,12 @@ func main() {
 	// --- Live-update controls ------------------------------------------------
 
 	intro := widget.NewCard("Ribbon", "a toolbar rebuilt from an ActionItem hierarchy", newWrappedLabel(
-		"The Ribbon listens to the root ActionItem and rebuilds its whole\n"+
-			"MiniWidget/FlexButton subtree whenever the root publishes. Property\n"+
-			"setters (SetName, SetDescription, SetState, Disable, Hide) update the\n"+
-			"bound widgets directly; structural changes (SetActions,\n"+
-			"AppendActions) additionally need a root publish to rebuild the bar.\n\n"+
+		"The Ribbon listens to the root ActionItem; the rebuild is gated on a\n"+
+			"structural revision, so only a structural root publish (SetActions/\n"+
+			"AppendActions somewhere in the tree) rebuilds the whole MiniWidget/\n"+
+			"FlexButton subtree. Property setters (SetName, SetDescription, SetState,\n"+
+			"Disable, Hide) update the bound widgets in place and a root publish with\n"+
+			"no structural change is a no-op for the bar.\n\n"+
 			"Layering: every root child becomes a MiniWidget; sub-items that are\n"+
 			"containers (or exceed the 'lines' threshold) render as buttons with\n"+
 			"a popup submenu — see Save/Export and Import here.\n\n"+
