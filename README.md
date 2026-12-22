@@ -359,11 +359,34 @@ sideBar := wesktop.NewSideBar(mw1, mw2, mw3)
 
 #### ListableSearchableWidget
 
-A scrollable list with a search bar.
+A search bar — plus an optional `moreButton` menu built from an ActionItem
+tree — above a selectable list, driven by any model implementing
+`ListableSearchable`.
 
 ```go
 listWidget := wesktop.NewListableSearchableWidget(myDataSource)
 ```
+
+- the model owns the data, the search filtering and the selection, and
+  MUST publish (`NewDataAvaliable()`) on every change it wants displayed;
+  publishing is safe from ANY goroutine — the widget marshals through
+  `fyne.Do` and coalesces bursts;
+- `GetSelected()` returns `-1` for no selection; a stale id past a narrowed
+  search result renders as unselected and is restored when back in range;
+  `OnSelectedItem` fires for USER selections only — a model-side selection
+  change is displayed, never echoed back into the handler;
+- returning an actions root from `GetListableSearchableActions()` adds the
+  `moreButton` menu; top-level `AppendActions`/`SetActions` on it rebuild
+  the menu live, and the popup opens on the canvas from `GetCanvas()`
+  (queried at tap time); keep that root stable for the widget's lifetime;
+- call `listWidget.Dispose()` when the widget is detached for good: it
+  stops listening (model and actions tree) and releases the ActionableMenu
+  that listens on your shared items.
+
+[`example_listablesearchable`](example_listablesearchable/) drives a
+self-contained in-memory model: live search round-trips, selection
+survival across publishes, a background worker publishing from its own
+goroutine, and live menu growth.
 
 #### DateTimePicker
 
@@ -692,6 +715,7 @@ Each example can be run independently:
 | FlexButton | `go run ./example_flexbutton` |
 | Ribbon | `go run ./example_ribbon` |
 | Native menus from one tree | `go run ./example_menu` |
+| Model-driven searchable list | `go run ./example_listablesearchable` |
 | Form Generator | `go run ./example_formgen` |
 | DateTimePicker | `go run ./example_datetimepicker` |
 | Dashboards | `go run ./example_dashboards` |
