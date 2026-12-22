@@ -125,6 +125,49 @@ func main() {
 				}, nil),
 		})
 
+	// --- Levels group: the auto-layout nesting walk ------------------------
+	//
+	// Visible structure tops out at four levels; deeper items automatically
+	// become popup submenus (and so do items that exceed the 'lines'/'cols'
+	// thresholds, or carry isContainer):
+	//
+	//	L1 "Levels"        -> MiniWidget group
+	//	L2 "Panels"        -> vertical stack (2 rows, within 'lines')
+	//	L3 "Panel A"       -> plain button row; "Panel B" -> horizontal
+	//	                      sub-row (2 items, within 'cols')
+	//	L4 "Btn 1"/"Deep"  -> deepest inline buttons — "Deep" has no trigger
+	//	                      and children, so it opens a popup for the
+	//	L5 "L5 One"/"Two"  -> items only reachable through that popup
+	//
+	// "Forced" stays a submenu button although it would easily fit inline:
+	// isContainer forces the popup — and with it, a set trigger never fires
+	// (submenu-open replaces activation, the documented model).
+	panelBKids := []*wesktop.ActionItem{
+		leaf("Btn 1", "Level-4 button", theme.ContentPasteIcon()),
+		wesktop.NewActionItem("Deep", "Opens a popup for the fifth level", false, false,
+			[]fyne.Resource{theme.MailForwardIcon()}, false, false, false, 0, nil,
+			[]*wesktop.ActionItem{
+				leaf("L5 One", "Level-5 item inside a popup", theme.ListIcon()),
+				leaf("L5 Two", "Another level-5 popup item", theme.MailAttachmentIcon()),
+			}),
+	}
+	panelB := wesktop.NewActionItem("Panel B", "Horizontal sub-row at level 3", false, false,
+		[]fyne.Resource{theme.MediaPlayIcon()}, false, false, false, 0, nil, panelBKids)
+	panelsKids := []*wesktop.ActionItem{
+		leaf("Panel A", "Plain button row at level 3", theme.ListIcon()),
+		panelB,
+	}
+	panelsGroup := wesktop.NewActionItem("Panels", "Vertical stack at level 2", false, false,
+		[]fyne.Resource{theme.ViewRefreshIcon()}, false, false, false, 0, nil, panelsKids)
+	forcedGroup := wesktop.NewActionItem("Forced", "isContainer: always a submenu", false, true,
+		[]fyne.Resource{theme.FolderNewIcon()}, false, false, false, 0, func(int) {
+			log("never logged: a forced container opens its popup instead of firing")
+		},
+		[]*wesktop.ActionItem{leaf("Inside", "Only reachable via the popup", theme.MailComposeIcon())})
+	levelsGroup := wesktop.NewActionItem("Levels", "Auto-layout nesting", false, true,
+		[]fyne.Resource{theme.ListIcon()}, false, false, false, 0, nil,
+		[]*wesktop.ActionItem{panelsGroup, forcedGroup})
+
 	homeRoot := wesktop.NewActionItem("Home", "Home tab", false, true,
 		[]fyne.Resource{theme.HomeIcon()}, false, false, false, 0, nil,
 		[]*wesktop.ActionItem{
@@ -136,6 +179,7 @@ func main() {
 				[]*wesktop.ActionItem{muteItem}),
 			toolsGroup,
 			extrasGroup,
+			levelsGroup,
 		})
 
 	// --- File tab tree (ToolTipper binding → descriptions in status bar) ---
@@ -188,9 +232,17 @@ func main() {
 			"FlexButton subtree. Property setters (SetName, SetDescription, SetState,\n"+
 			"Disable, Hide) update the bound widgets in place and a root publish with\n"+
 			"no structural change is a no-op for the bar.\n\n"+
-			"Layering: every root child becomes a MiniWidget; sub-items that are\n"+
-			"containers (or exceed the 'lines' threshold) render as buttons with\n"+
-			"a popup submenu — see Save/Export and Import here.\n\n"+
+			"Auto-layout nesting (the \"Levels\" group at the right end shows it):\n"+
+			"L1 every root child becomes a MiniWidget group; L2 its sub-items\n"+
+			"stack vertically while few (within the ctor 'lines' threshold);\n"+
+			"L3 each stacked item is a button or, still small (within 'cols'),\n"+
+			"a horizontal sub-row; L4 the deepest inline buttons. Anything\n"+
+			"deeper, over a threshold, or flagged isContainer automatically\n"+
+			"collapses into a popup submenu button: \"Deep\" hides the level-5\n"+
+			"items behind a popup, \"Forced\" stays a popup even while tiny\n"+
+			"(isContainer - its trigger never fires, the submenu wins), and\n"+
+			"the level buttons below promote/demote \"Panel B\" and the\n"+
+			"\"Panels\" stack as you cross their thresholds live.\n\n"+
 			"Tooltips: the Home tab uses the 2 s hover popup (toolTipper nil);\n"+
 			"the File tab routes descriptions to the status bar via a ToolTipper\n"+
 			"binding. See example_flexbutton for the FlexButton widget itself.\n\n"+
@@ -198,6 +250,7 @@ func main() {
 			"call Ribbon.Dispose() when you detach it for good (try it below)."))
 
 	extra := leaf("Late", "Added at runtime", theme.MediaRecordIcon())
+	panelBCount, panelsCount := 2, 2
 	controls := widget.NewCard("Live updates", "structural changes also call root.NewDataAvaliable() to rebuild the bar", container.NewHBox(
 		container.NewVBox(
 			widget.NewLabelWithStyle("Structure", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
@@ -219,6 +272,33 @@ func main() {
 			widget.NewButton("Rename Tools group", func() {
 				toolsGroup.SetName("Tools " + time.Now().Format("15:04:05"))
 				log("SetName on Tools group")
+			}),
+		),
+		container.NewVBox(
+			widget.NewLabelWithStyle("Auto-layout levels", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+			widget.NewButton("Add button to Panel B (4 promotes)", func() {
+				panelBCount++
+				panelB.AppendActions(leaf(fmt.Sprintf("Btn %d", panelBCount), "Grown inline row", theme.ContentPasteIcon()))
+				homeRoot.NewDataAvaliable()
+				log(fmt.Sprintf("Panel B now has %d children - at 4 (> 'cols'=3) the whole row promotes to a submenu button", panelBCount))
+			}),
+			widget.NewButton("Shrink Panel B back to a row", func() {
+				panelBCount = 2
+				panelB.SetActions(panelBKids...)
+				homeRoot.NewDataAvaliable()
+				log("Panel B back to 2 children - demoted to the inline horizontal row")
+			}),
+			widget.NewButton("Add row to Panels stack (4 promotes)", func() {
+				panelsCount++
+				panelsGroup.AppendActions(leaf(fmt.Sprintf("Row %d", panelsCount), "Another stacked row", theme.ListIcon()))
+				homeRoot.NewDataAvaliable()
+				log(fmt.Sprintf("Panels now has %d children - at 4 (> 'lines'=3) the whole stack promotes to a submenu button", panelsCount))
+			}),
+			widget.NewButton("Shrink Panels stack back", func() {
+				panelsCount = 2
+				panelsGroup.SetActions(panelsKids...)
+				homeRoot.NewDataAvaliable()
+				log("Panels back to 2 rows - demoted to the vertical stack")
 			}),
 		),
 		container.NewVBox(

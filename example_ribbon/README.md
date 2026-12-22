@@ -4,10 +4,15 @@ Interactive showcase of the wesktop `Ribbon` widget: a toolbar rebuilt
 from an `ActionItem` hierarchy. Demonstrates the two ribbon tabs with the
 opposite tooltip paths (2 s hover popups on the Home tab, descriptions
 routed to a status-bar `ToolTipper` binding on the File tab), MiniWidget
-groups, nested popup submenus (`Save/Export`, `Import`), a stateful toggle
-item, hidden/disabled items, live structural and property updates
-(`SetActions` / `AppendActions` + root publish, `SetName`, `Disable`,
-`Hide`, `SetState`) and the ribbon lifecycle (`Dispose` then rebuild).
+groups, the **auto-layout nesting walk** (the "Levels" group: group →
+vertical stack → horizontal sub-row → deepest inline buttons, with
+level-5+ items collapsing into popup submenus — "Deep" — and `isContainer`
+forcing a popup ("Forced"), plus live promote/demote buttons showing the
+`lines`/`cols` thresholds crossing), nested popup submenus (`Save/Export`,
+`Import`), a stateful toggle item, hidden/disabled items, live structural
+and property updates (`SetActions` / `AppendActions` + root publish,
+`SetName`, `Disable`, `Hide`, `SetState`; property-only publishes are
+revision-gated no-ops) and the ribbon lifecycle (`Dispose` then rebuild).
 
 ## Desktop (native)
 
