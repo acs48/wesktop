@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,34 +23,39 @@ import (
 	"github.com/acs48/logutil"
 )
 
-/*
-FormGenTagParser parses the compact formgen tag syntax.
-
-Syntax: key=[value];key2=[value2];flag1;key3=[value3]
-
-Supported keys:
-  - desc: Field description
-  - label: Label for radio / check groups
-  - default: Default value
-  - min: Minimum value (numeric/duration)
-  - max: Maximum value (numeric/duration)
-  - size: String max length
-  - options: Dropdown options (for int-based types), separated by |||
-  - radio: Radio group name
-  - check: Check group name
-  - onchange: Callback function name
-
-Boolean flags (no value needed):
-  - include: Include in form (default behavior)
-  - isrequired/required: Field is required
-  - password: Password field (for strings)
-
-Example:
-
-	`formgen:"desc=[Base URL];default=[http://example.com:8080];isrequired"`
-	`formgen:"desc=[Port];default=[8080];min=[1];max=[65535]"`
-	`formgen:"desc=[Log Level];options=[Debug|||Info|||Error]"`
-*/
+// FormGenTagParser parses the compact formgen tag syntax.
+//
+// Syntax: key=[value];key2=[value2];flag1;key3=[value3]
+//
+// Keys are case-insensitive; values may contain "=" and optionally sit in
+// surrounding brackets. The split on ";" runs first, so a value cannot
+// contain ";". Boolean flags store the value "true"; for duplicate keys the
+// last occurrence wins.
+//
+// Supported keys:
+//   - desc: Field description (also the radio / check GROUP key)
+//   - label: Option label inside a radio / check group (default: field name)
+//   - tab: Tab name for the tabbed presentation (default "General")
+//   - default: Default value
+//   - min: Minimum value (numeric/duration/timestamp)
+//   - max: Maximum value (numeric/duration/timestamp)
+//   - size: String max length (bytes)
+//   - options: Dropdown options (int-based types), separated by |||
+//   - radio: Marks a bool field as member of the desc-named radio group (value ignored)
+//   - check: Marks a bool field as member of the desc-named check group (value ignored)
+//   - onchange: Method name on the struct; invoked as func(<field type>, error)
+//     on USER interaction only
+//
+// Boolean flags (no value needed):
+//   - include: no-op marker (a tagged field is included by default)
+//   - isrequired/required: Field is required
+//   - password: Password field (for strings)
+//
+// Example:
+//
+//	`formgen:"desc=[Base URL];default=[http://example.com:8080];isrequired"`
+//	`formgen:"desc=[Port];default=[8080];min=[1];max=[65535]"`
+//	`formgen:"desc=[Log Level];options=[Debug|||Info|||Error]"`
 func FormGenTagParser(tag string) map[string]string {
 	result := make(map[string]string)
 	if tag == "" {
@@ -80,69 +86,80 @@ func FormGenTagParser(tag string) map[string]string {
 	return result
 }
 
-/*
-FormGenUtility is a struct that allows you to automatically generate
-a form based on the fields of any given struct. It utilizes the Fyne library
-to create these forms, efficiently creating a user interface for data input.
-
-This utility is beneficial for rapidly constructing forms,
-providing flexibility and consistent structuring to your applications.
-
-Currently supported types are:
-  - string
-  - int, int8, int16, int32, int64
-  - float32 and float64
-  - bool
-  - time.Time and time.Duration
-  - slice of string []string
-  - int alias for dropdown select entry only, e.g. type weekday int
-
-Mainly, the Fyne form inputs are configured via the struct fields' tags.
-
-## Compact Tag Syntax (Recommended)
-
-Use the single `formgen` tag with the following syntax:
-`formgen:"key1=[value1];key2=[value2];flag1"`
-
-Supported keys:
-  - `desc=[...]` - Field description/label
-  - `label=[...]` - Label for radio / check groups
-  - `default=[...]` - Default value
-  - `min=[...]` - Minimum value (numeric/duration)
-  - `max=[...]` - Maximum value (numeric/duration)
-  - `size=[...]` - String max length
-  - `options=[...]` - Dropdown options (for int-based types), separated by |||
-  - `radio=[...]` - Radio group name
-  - `check=[...]` - Check group name
-  - `onchange=[...]` - Callback function name. must have arguments field type, error; no return; no pointer receiver, only direct receiver
-
-Boolean flags (no value needed):
-  - `include` - Include in form (default behavior)
-  - `isrequired` or `required` - Field is required
-  - `password` - Password field (for strings)
-
-**Examples:**
-```go
-
-	type Config struct {
-	    BaseURL  string        `formgen:"desc=[Base URL];default=[http://example.com:8080];isrequired"`
-	    Port     int           `formgen:"desc=[Port];default=[8080];min=[1];max=[65535]"`
-	    APIKey   string        `formgen:"desc=[API Key];password;isrequired"`
-	    Enable   bool          `formgen:"desc=[Enable Logging]"`
-	    Timeout  time.Duration `formgen:"desc=[Timeout];default=[30s]"`
-	    LogLevel LogLevel      `formgen:"desc=[Log Level];options=[Debug|||Info|||Error]"`
-	}
-
-```
-
-Each field of the struct corresponds to a field on the form,
-and the types, labels, and other behaviors of the form fields are
-mapped from the types, names, and tags of the struct fields.
-
-# The method ShowDialog will generate a dialog.Form and show it on the passed canvas
-
-Them method GetWidget will generate a new fyne.Widget to be shown in a custom CanvasObject
-*/
+// FormGenUtility automatically generates a form from the fields of one or
+// more structs, mapping types, labels and behaviours from the field names
+// and their `formgen` tags — no other artifact required.
+//
+// Currently supported types are:
+//   - string, *string
+//   - int, int8, int16, int32, int64 and their pointer versions
+//   - float32, float64 and their pointer versions
+//   - bool (checkbox, or radio-group / check-group member) and *bool
+//     (three-state select: true / false / default)
+//   - time.Time ("02-Jan-2006 15:04:05 MST" layout, zone-optional local
+//     also parsed; the default may be "now") and time.Duration (see
+//     ParseDurationExtended — the stdlib units plus d/w/mo/y)
+//   - []string (multi-line entry, one element per line)
+//   - int alias for dropdown select entry only, e.g. type weekday int
+//     with an options=[A|||B|||C] tag
+//
+// Unsupported fields (uint family, nested non-embedded structs, interfaces,
+// other pointers, untagged fields) are silently skipped.
+//
+// # Tag syntax
+//
+// Mainly, the Fyne form inputs are configured via the struct fields' tags,
+// using the compact single-`formgen` syntax parsed by FormGenTagParser:
+//
+//	type Config struct {
+//	    BaseURL  string        `formgen:"desc=[Base URL];default=[http://example.com:8080];isrequired"`
+//	    Port     int           `formgen:"desc=[Port];default=[8080];min=[1];max=[65535]"`
+//	    APIKey   string        `formgen:"desc=[API Key];password;isrequired"`
+//	    Enable   bool          `formgen:"desc=[Enable Logging]"`
+//	    Timeout  time.Duration `formgen:"desc=[Timeout];default=[30s]"`
+//	    LogLevel LogLevel      `formgen:"desc=[Log Level];options=[Debug|||Info|||Error]"`
+//	    Advanced bool          `formgen:"desc=[Advanced options];tab=[Advanced]"`
+//	}
+//
+// # Binding contract
+//
+//   - Pass POINTERs to structs: a struct passed by value is skipped (its
+//     copy cannot receive values — two-way binding would panic on submit).
+//   - Embedded structs are flattened. When a field name shadows an embedded
+//     one, the shallowest definition wins (Go selector semantics) and the
+//     shadowed field is not rendered. The embedded struct TYPE must be
+//     exported: promoted fields of an unexported embedded struct are
+//     read-only through reflect, so that whole embed is skipped.
+//   - Radio / check groups are bool-only and keyed by `desc`: fields
+//     sharing a desc merge into ONE group widget (the tag value is ignored).
+//     Enable/Disable and re-sync of one member act on the whole group.
+//   - `onchange` names a method on the struct (value or pointer receiver)
+//     with signature func(<field type>, error); any other signature —
+//     including a wrong first-argument type — is rejected and logged
+//     (logutil source "formgen", WARN) at construction, never silently
+//     skipped per interaction. Callbacks fire ONLY on user interaction:
+//     construction, ResetStruct, keep-value re-application and
+//     OverrideEntry are programmatic and never echo into the callback. In a
+//     radio / check group every member carrying `onchange` is notified with
+//     its own new bool state.
+//   - Every method must run on the UI goroutine (plain Fyne widget
+//     access; no dataconnector listener involved).
+//
+// # Presentations
+//
+// NewFormGenDialog builds all presentations up front over the SAME field
+// widgets: the flat dialog.Form (GetDialog), a scrollable custom dialog
+// (ShowScrollableDialog), a tabbed scrollable dialog grouped by the `tab`
+// tag (ShowTabbedScrollableDialog, all tabs in creation order in the flat
+// dialog) and the bare widget.Form for embedding (GetWidget). Sharing the
+// entries keeps values consistent across presentations, but only ONE
+// presentation may be shown/attached at a time (a Fyne object has a single
+// live geometry).
+//
+// ShowDialog-equivalent behaviour is provided by GetDialog+Show; the first
+// show under KeepStructExceptOnFirstShow intentionally displays an empty
+// form (tag defaults as placeholders — "new item" flow) and confirming
+// untouched required-with-default fields applies those defaults.
 type FormGenUtility struct {
 	s []any
 
@@ -164,20 +181,28 @@ type FormGenUtility struct {
 	formWidget             *widget.Form
 
 	firstShow bool
+	// applying marks programmatic entry syncs (construction, keep-values,
+	// OverrideEntry) so the onchange callbacks never echo. UI goroutine only.
+	applying bool
 }
 
 // OverrideEntry overrides the content of the entry from the value stored in the specified field.
-// Field name must mach the field as typed in the struct passed to the FormGenUtility. Use to
-// update the entry in the form if the struct is altered, while the form is open
+// Field name must match the field as typed in the struct passed to the FormGenUtility. Use to
+// update the entry in the form if the struct is altered, while the form is open. This is a
+// programmatic sync: the field's onchange callback does NOT fire.
 func (fgu *FormGenUtility) OverrideEntry(fieldName string) {
 	if f, ok := fgu.entrySetter[fieldName]; ok {
+		prev := fgu.applying
+		fgu.applying = true
+		defer func() { fgu.applying = prev }()
 		f()
 	}
 }
 
 // OverrideField overrides the value stored in the struct from the value in the dedicated entry.
-// Field name must mach the field as typed in the struct passed to the FormGenUtility. Use to
-// update the struct from the entry before the Confirm button is pressed in the form
+// Field name must match the field as typed in the struct passed to the FormGenUtility. Use to
+// update the struct from the entry before the Confirm button is pressed in the form. An entry
+// that currently fails validation leaves the field untouched.
 func (fgu *FormGenUtility) OverrideField(fieldName string) {
 	if f, ok := fgu.fieldSetter[fieldName]; ok {
 		f()
@@ -185,15 +210,17 @@ func (fgu *FormGenUtility) OverrideField(fieldName string) {
 }
 
 // EnableEntry enables the entry in the form.
-// Field name must mach the field as typed in the struct passed to the FormGenUtility.
+// Field name must match the field as typed in the struct passed to the FormGenUtility.
+// Radio / check group members share one group widget: enabling one enables the group.
 func (fgu *FormGenUtility) EnableEntry(fieldName string) {
 	if f, ok := fgu.entryEnabler[fieldName]; ok {
 		f()
 	}
 }
 
-// DisableEntry disables the entry in the form
-// Field name must mach the field as typed in the struct passed to the FormGenUtility.
+// DisableEntry disables the entry in the form.
+// Field name must match the field as typed in the struct passed to the FormGenUtility.
+// Radio / check group members share one group widget: disabling one disables the group.
 func (fgu *FormGenUtility) DisableEntry(fieldName string) {
 	if f, ok := fgu.entryDisabler[fieldName]; ok {
 		f()
@@ -202,14 +229,65 @@ func (fgu *FormGenUtility) DisableEntry(fieldName string) {
 
 // formFieldState holds the shared state for form field processing
 type formFieldState struct {
-	firstEntrySet     bool
-	radioGroupEntries map[string]*widget.RadioGroup
-	radioGroupFields  map[string]map[string]reflect.Value
-	checkGroupEntries map[string]*widget.CheckGroup
-	checkGroupFields  map[string]map[string]reflect.Value
-	tabGroupFields    map[string][]*widget.FormItem
-	tabGroupList      []string
-	processedFields   map[string]bool // tracks processed field names for collision detection (child wins)
+	firstEntrySet       bool
+	radioGroupEntries   map[string]*widget.RadioGroup
+	radioGroupFields    map[string]map[string]reflect.Value
+	radioGroupCallbacks map[string]map[string]reflect.Value
+	checkGroupEntries   map[string]*widget.CheckGroup
+	checkGroupFields    map[string]map[string]reflect.Value
+	checkGroupCallbacks map[string]map[string]reflect.Value
+	tabGroupFields      map[string][]*widget.FormItem
+	tabGroupList        []string
+}
+
+// sameLabelSet compares two option slices as sets (order-insensitive).
+func sameLabelSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := make(map[string]bool, len(a))
+	for _, s := range a {
+		set[s] = true
+	}
+	for _, s := range b {
+		if !set[s] {
+			return false
+		}
+	}
+	return true
+}
+
+// notifyRadioGroup fans a USER radio-group selection out to every member's
+// onchange callback with that member's own new bool state (the group widget
+// has one OnChanged shared by all members). Programmatic syncs
+// (fgu.applying) never echo into user callbacks.
+func (fgu *FormGenUtility) notifyRadioGroup(state *formFieldState, group, selected string) {
+	if fgu.applying {
+		return
+	}
+	errZero := reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())
+	for _, opt := range state.radioGroupEntries[group].Options {
+		if cb, ok := state.radioGroupCallbacks[group][opt]; ok && cb.IsValid() {
+			callOnChangeCallback(cb, []reflect.Value{reflect.ValueOf(selected == opt), errZero})
+		}
+	}
+}
+
+// notifyCheckGroup is the CheckGroup counterpart of notifyRadioGroup.
+func (fgu *FormGenUtility) notifyCheckGroup(state *formFieldState, group string, mEntry *widget.CheckGroup, selected []string) {
+	if fgu.applying {
+		return
+	}
+	errZero := reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())
+	sel := make(map[string]bool, len(selected))
+	for _, s := range selected {
+		sel[s] = true
+	}
+	for _, opt := range mEntry.Options {
+		if cb, ok := state.checkGroupCallbacks[group][opt]; ok && cb.IsValid() {
+			callOnChangeCallback(cb, []reflect.Value{reflect.ValueOf(sel[opt]), errZero})
+		}
+	}
 }
 
 // onChangeSignatureOK reports whether t can receive the two arguments
@@ -299,15 +377,26 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 	}
 
 	onChangeCallbackStrg := tagMap["onchange"]
-	// Try to get method from value first, then from pointer for pointer receivers
-	onChangeCallbackFunc := topValue.MethodByName(onChangeCallbackStrg)
-	if !onChangeCallbackFunc.IsValid() && topValue.CanAddr() {
-		// Try pointer receiver method
-		onChangeCallbackFunc = topValue.Addr().MethodByName(onChangeCallbackStrg)
-	}
-	if onChangeCallbackStrg != "" && onChangeCallbackFunc.IsValid() && !onChangeSignatureOK(onChangeCallbackFunc.Type()) {
-		logutil.Debug("formgen", "field %s: onchange %q has signature %s, want func(<value>, error) — callback disabled", fieldName, onChangeCallbackStrg, onChangeCallbackFunc.Type())
-		onChangeCallbackFunc = reflect.Value{}
+	var onChangeCallbackFunc reflect.Value
+	if onChangeCallbackStrg != "" {
+		// Try to get method from value first, then from pointer for pointer receivers
+		onChangeCallbackFunc = topValue.MethodByName(onChangeCallbackStrg)
+		if !onChangeCallbackFunc.IsValid() && topValue.CanAddr() {
+			// Try pointer receiver method
+			onChangeCallbackFunc = topValue.Addr().MethodByName(onChangeCallbackStrg)
+		}
+		if onChangeCallbackFunc.IsValid() && !onChangeSignatureOK(onChangeCallbackFunc.Type()) {
+			logutil.Warn("formgen", "field %s: onchange %q has signature %s, want func(<value>, error) — callback disabled", fieldName, onChangeCallbackStrg, onChangeCallbackFunc.Type())
+			onChangeCallbackFunc = reflect.Value{}
+		}
+		// The call sites pass the FIELD type as argument 0 (groups fan out
+		// bools, dropdowns the named int alias). Validating assignability
+		// HERE disables a mismatched callback once, instead of silently
+		// skipping every user interaction at call time.
+		if onChangeCallbackFunc.IsValid() && !fieldValue.Type().AssignableTo(onChangeCallbackFunc.Type().In(0)) {
+			logutil.Warn("formgen", "field %s: onchange %q takes %s, but the form passes the field type %s — callback disabled", fieldName, onChangeCallbackStrg, onChangeCallbackFunc.Type().In(0), fieldValue.Type())
+			onChangeCallbackFunc = reflect.Value{}
+		}
 	}
 
 	dropDown := tagMap["options"]
@@ -324,9 +413,6 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 
 	switch fieldValue.Type() {
 	case reflect.TypeOf(""):
-		// Mark field as processed (child wins: later definitions override earlier ones)
-		state.processedFields[fieldName] = true
-
 		mEntry := widget.NewEntry()
 		if !state.firstEntrySet {
 			fgu.firstEntry = mEntry
@@ -366,6 +452,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
+				if fgu.applying {
+					return
+				}
 				if v, err := textConverter(s); err == nil {
 					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				} else {
@@ -391,8 +480,6 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		entry = mEntry
 	case reflect.TypeOf((*string)(nil)):
 		// Mark field as processed (child wins: later definitions override earlier ones)
-		state.processedFields[fieldName] = true
-
 		mEntry := widget.NewEntry()
 		if !state.firstEntrySet {
 			fgu.firstEntry = mEntry
@@ -434,6 +521,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
+				if fgu.applying {
+					return
+				}
 				if v, err := textConverter(s); err == nil {
 					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				} else {
@@ -488,8 +578,6 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			intBS = 64
 		}
 
-		state.processedFields[fieldName] = true
-
 		mEntry := widget.NewEntry()
 		if !state.firstEntrySet {
 			fgu.firstEntry = mEntry
@@ -532,7 +620,7 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 				}
 				return int(v), int8(v), int16(v), int32(v), v, nil
 			}
-			return 0, 0, 0, 0, 0, fmt.Errorf("invalid duration : %s", s)
+			return 0, 0, 0, 0, 0, fmt.Errorf("invalid int : %s", s)
 		}
 
 		mEntry.Validator = func(s string) error {
@@ -542,6 +630,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
+				if fgu.applying {
+					return
+				}
 				if v, v8, v16, v32, v64, err := textConverter(s); err == nil {
 					switch intBS {
 					case 0:
@@ -609,8 +700,6 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		if intBS == -1 {
 			intBS = 64
 		}
-
-		state.processedFields[fieldName] = true
 
 		mEntry := widget.NewEntry()
 		if !state.firstEntrySet {
@@ -680,6 +769,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
+				if fgu.applying {
+					return
+				}
 				if v, v8, v16, v32, v64, err := textConverter(s); err == nil {
 					switch intBS {
 					case 0:
@@ -748,8 +840,6 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			floatBS = 64
 		}
 
-		state.processedFields[fieldName] = true
-
 		mEntry := widget.NewEntry()
 		if !state.firstEntrySet {
 			fgu.firstEntry = mEntry
@@ -769,7 +859,6 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		if v, err := strconv.ParseFloat(hiLimStr, floatBS); err == nil {
 			maxVal = v
 		}
-		mEntry.SetPlaceHolder(defaultValStrg)
 
 		textConverter := func(s string) (float64, float32, error) {
 			if s == "" {
@@ -800,6 +889,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
+				if fgu.applying {
+					return
+				}
 				if v64, v32, err := textConverter(s); err == nil {
 					if floatBS == 32 {
 						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v32), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
@@ -839,8 +931,6 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			floatBS = 64
 		}
 
-		state.processedFields[fieldName] = true
-
 		mEntry := widget.NewEntry()
 		if !state.firstEntrySet {
 			fgu.firstEntry = mEntry
@@ -862,7 +952,6 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		if v, err := strconv.ParseFloat(hiLimStr, floatBS); err == nil {
 			maxVal = v
 		}
-		mEntry.SetPlaceHolder(defaultValStrg)
 
 		textConverter := func(s string) (*float64, *float32, error) {
 			if s == "" {
@@ -909,6 +998,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
+				if fgu.applying {
+					return
+				}
 				if v64, v32, err := textConverter(s); err == nil {
 					if floatBS == 32 {
 						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v32), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
@@ -956,29 +1048,25 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		entry = mEntry
 	case reflect.TypeOf(true):
 		if checkGroupOk {
-			var callbackFunc func([]string)
-			if onChangeCallbackFunc.IsValid() {
-				callbackFunc = func(b []string) {
-					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(b), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
-				}
-			}
-
 			var mEntry *widget.CheckGroup
 			if mCheckGroupEntry, ok := state.checkGroupEntries[checkGroupName]; ok {
 				mEntry = mCheckGroupEntry
-				mEntry.OnChanged = callbackFunc
 			} else {
-				mEntry = widget.NewCheckGroup([]string{}, callbackFunc)
+				mEntry = widget.NewCheckGroup([]string{}, nil)
 				mEntry.Horizontal = true
 				state.checkGroupEntries[checkGroupName] = mEntry
 				state.checkGroupFields[checkGroupName] = make(map[string]reflect.Value)
+				state.checkGroupCallbacks[checkGroupName] = make(map[string]reflect.Value)
+				mEntry.OnChanged = func(b []string) {
+					fgu.notifyCheckGroup(state, checkGroupName, mEntry, b)
+				}
 				entry = mEntry
-
+			}
+			if onChangeCallbackFunc.IsValid() {
+				state.checkGroupCallbacks[checkGroupName][label] = onChangeCallbackFunc
 			}
 			mEntry.Append(label)
 			state.checkGroupFields[checkGroupName][label] = fieldValue
-
-			state.processedFields[fieldName] = true
 
 			fieldSetterFunc = func() {
 				ttp := mEntry.Selected
@@ -991,7 +1079,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			}
 			fieldClearerFunc = func() {
 				state.checkGroupFields[checkGroupName][label].SetBool(false)
-				mEntry.SetSelected([]string{})
+				if len(mEntry.Selected) > 0 {
+					mEntry.SetSelected([]string{})
+				}
 			}
 			entrySetterFunc = func() {
 				selected := make([]string, 0)
@@ -1000,7 +1090,10 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 						selected = append(selected, s)
 					}
 				}
-				mEntry.SetSelected(selected)
+				sort.Strings(selected)
+				if !sameLabelSet(mEntry.Selected, selected) {
+					mEntry.SetSelected(selected)
+				}
 			}
 			entryDisabler = mEntry.Disable
 			entryEnabler = mEntry.Enable
@@ -1010,29 +1103,25 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 				mEntry.Selected = append(mEntry.Selected, label)
 			}
 		} else if radioGroupOk {
-			var callbackFunc func(string)
-			if onChangeCallbackFunc.IsValid() {
-				callbackFunc = func(b string) {
-					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(b), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
-				}
-			}
-
 			var mEntry *widget.RadioGroup
 			if mRadioGroupEntry, ok := state.radioGroupEntries[radioGroupName]; ok {
 				mEntry = mRadioGroupEntry
-				mEntry.OnChanged = callbackFunc
 			} else {
-				mEntry = widget.NewRadioGroup([]string{}, callbackFunc)
+				mEntry = widget.NewRadioGroup([]string{}, nil)
 				mEntry.Horizontal = true
 				state.radioGroupEntries[radioGroupName] = mEntry
 				state.radioGroupFields[radioGroupName] = make(map[string]reflect.Value)
+				state.radioGroupCallbacks[radioGroupName] = make(map[string]reflect.Value)
+				mEntry.OnChanged = func(b string) {
+					fgu.notifyRadioGroup(state, radioGroupName, b)
+				}
 				entry = mEntry
-
+			}
+			if onChangeCallbackFunc.IsValid() {
+				state.radioGroupCallbacks[radioGroupName][label] = onChangeCallbackFunc
 			}
 			mEntry.Append(label)
 			state.radioGroupFields[radioGroupName][label] = fieldValue
-
-			state.processedFields[fieldName] = true
 
 			fieldSetterFunc = func() {
 				ttp := mEntry.Selected
@@ -1047,14 +1136,20 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 				mEntry.SetSelected("")
 			}
 			entrySetterFunc = func() {
-				selected := ""
+				trues := make([]string, 0, len(state.radioGroupFields[radioGroupName]))
 				for s, f := range state.radioGroupFields[radioGroupName] {
 					if f.Bool() {
-						selected = s
-						break
+						trues = append(trues, s)
 					}
 				}
-				mEntry.SetSelected(selected)
+				sort.Strings(trues)
+				selected := ""
+				if len(trues) > 0 {
+					selected = trues[0]
+				}
+				if mEntry.Selected != selected {
+					mEntry.SetSelected(selected)
+				}
 			}
 			entryDisabler = mEntry.Disable
 			entryEnabler = mEntry.Enable
@@ -1067,6 +1162,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			var callbackFunc func(bool)
 			if onChangeCallbackFunc.IsValid() {
 				callbackFunc = func(b bool) {
+					if fgu.applying {
+						return
+					}
 					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(b), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				}
 			}
@@ -1076,8 +1174,6 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 				fgu.firstEntry = mEntry
 				state.firstEntrySet = true
 			}
-
-			state.processedFields[fieldName] = true
 
 			defaultValL := strings.ToLower(defaultValStrg)
 			if defaultValL == "true" {
@@ -1092,30 +1188,26 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 				mEntry.SetChecked(false)
 			}
 			entrySetterFunc = func() {
-				mEntry.SetChecked(fieldValue.Bool())
+				if mEntry.Checked != fieldValue.Bool() {
+					mEntry.SetChecked(fieldValue.Bool())
+				}
 			}
 			entryDisabler = mEntry.Disable
 			entryEnabler = mEntry.Enable
 			entry = mEntry
 		}
 	case reflect.TypeOf((*bool)(nil)):
-		// *bool supports three states: true, false, nil
-		// Uses a Select widget with options: "true", "false", "<nil>"
-		state.processedFields[fieldName] = true
-
+		// *bool supports three states: true, false, nil. Rendered as a
+		// Select with options "true" / "false" / "default": a nil field
+		// shows "default", which resolves to the tag default when set,
+		// otherwise to a nil pointer.
 		options := []string{"true", "false", "default"}
 		var defaultVal *bool
 		hasDefault := false
-		defaultIdx := -1
 		if defaultValStrg != "" {
 			if v, err := strconv.ParseBool(defaultValStrg); err == nil {
 				hasDefault = true
 				defaultVal = &v
-				if v {
-					defaultIdx = 0 // "true"
-				} else {
-					defaultIdx = 1 // "false"
-				}
 			}
 		}
 
@@ -1127,29 +1219,21 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			case "false":
 				b := false
 				return &b, nil
-			case "<nil>":
-				if requiredField {
-					return nil, fmt.Errorf("empty required field")
-				}
-				if hasDefault {
-					return defaultVal, nil
-				}
-				return nil, nil // nil pointer
 			default:
-				// No selection made
+				// "default" or no selection made
 				if requiredField {
 					return nil, fmt.Errorf("empty required field")
 				}
-				if hasDefault {
-					return defaultVal, nil
-				}
-				return nil, nil
+				return defaultVal, nil // nil when no default is set
 			}
 		}
 
 		var callbackFunc func(string)
 		if onChangeCallbackFunc.IsValid() {
 			callbackFunc = func(s string) {
+				if fgu.applying {
+					return
+				}
 				if v, err := textConverter(s); err == nil {
 					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				} else {
@@ -1162,8 +1246,13 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			fgu.firstEntry = mEntry
 			state.firstEntrySet = true
 		}
-		if defaultIdx >= 0 {
-			mEntry.SetSelectedIndex(defaultIdx)
+		if hasDefault {
+			// Direct field write: the fyne Select fires OnChanged on every
+			// SetSelected, even pre-render — construction must not echo.
+			mEntry.Selected = options[0]
+			if !*defaultVal {
+				mEntry.Selected = options[1]
+			}
 		} else {
 			mEntry.PlaceHolder = "Select..."
 		}
@@ -1175,21 +1264,27 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		}
 		fieldClearerFunc = func() {
 			fieldValue.Set(reflect.Zero(fieldValue.Type())) // sets to nil
-			mEntry.SetSelected("")
+			if mEntry.Selected != "" {
+				mEntry.Selected = ""
+				mEntry.Refresh()
+			}
 		}
 		entrySetterFunc = func() {
-			if fieldValue.IsNil() {
-				mEntry.SetSelected("<nil>")
-			} else {
-				mEntry.SetSelected(strconv.FormatBool(fieldValue.Elem().Bool()))
+			selected := options[2]
+			if !fieldValue.IsNil() {
+				selected = strconv.FormatBool(fieldValue.Elem().Bool())
+			}
+			// SetSelected("<nil>")/SetSelected("") are no-ops on a fyne
+			// Select (value not in Options) — write Selected directly.
+			if mEntry.Selected != selected {
+				mEntry.Selected = selected
+				mEntry.Refresh()
 			}
 		}
 		entryDisabler = mEntry.Disable
 		entryEnabler = mEntry.Enable
 		entry = mEntry
 	case reflect.TypeOf(time.Time{}):
-		state.processedFields[fieldName] = true
-
 		mEntry := widget.NewEntry()
 		if !state.firstEntrySet {
 			fgu.firstEntry = mEntry
@@ -1274,6 +1369,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
+				if fgu.applying {
+					return
+				}
 				if v, err := textConverter(s); err == nil {
 					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				} else {
@@ -1305,8 +1403,6 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		entryEnabler = mEntry.Enable
 		entry = mEntry
 	case reflect.TypeOf(time.Duration(0)):
-		state.processedFields[fieldName] = true
-
 		mEntry := widget.NewEntry()
 		if !state.firstEntrySet {
 			fgu.firstEntry = mEntry
@@ -1358,6 +1454,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
+				if fgu.applying {
+					return
+				}
 				if v, err := textConverter(s); err == nil {
 					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				} else {
@@ -1390,8 +1489,6 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 
 		entry = mEntry
 	case reflect.TypeOf([]string{}):
-		state.processedFields[fieldName] = true
-
 		mEntry := widget.NewMultiLineEntry()
 		if !state.firstEntrySet {
 			fgu.firstEntry = mEntry
@@ -1436,6 +1533,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 
 		if onChangeCallbackFunc.IsValid() {
 			mEntry.OnChanged = func(s string) {
+				if fgu.applying {
+					return
+				}
 				if v, err := textConverter(s); err == nil {
 					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
 				} else {
@@ -1470,38 +1570,17 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		if fieldValue.Kind() == reflect.TypeOf(int(0)).Kind() && dropDownOk {
 			options := strings.Split(dropDown, "|||")
 
-			var callbackFunc func(string)
-			if onChangeCallbackFunc.IsValid() {
-				callbackFunc = func(b string) {
-					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(b), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
-				}
-			}
-			mEntry := widget.NewSelect(options, callbackFunc)
-			if !state.firstEntrySet {
-				fgu.firstEntry = mEntry
-				state.firstEntrySet = true
-			}
-
 			var defaultVal int
-
+			defaultParsed := false
 			if v, err := strconv.ParseInt(defaultValStrg, 0, 0); err == nil {
 				if v >= 0 && int(v) < len(options) {
 					defaultVal = int(v)
-					mEntry.SetSelectedIndex(int(v))
+					defaultParsed = true
 				}
-			} else {
-				defaultVal = 0
-				mEntry.PlaceHolder = "Default: " + options[0]
 			}
 
 			textConverter := func(id int) (int, error) {
-				if id < 0 {
-					if requiredField {
-						return 0, fmt.Errorf("empty required field")
-					}
-					return defaultVal, nil
-				}
-				if id >= len(options) {
+				if id < 0 || id >= len(options) {
 					if requiredField {
 						return 0, fmt.Errorf("empty required field")
 					}
@@ -1511,6 +1590,46 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 				return id, nil
 			}
 
+			var callbackFunc func(string)
+			if onChangeCallbackFunc.IsValid() {
+				callbackFunc = func(sel string) {
+					if fgu.applying {
+						return
+					}
+					idx := -1
+					for i, o := range options {
+						if o == sel {
+							idx = i
+							break
+						}
+					}
+					// onchange arguments carry the FIELD type (the named
+					// int alias), not the option string — the documented
+					// and signature-checked contract.
+					v, err := textConverter(idx)
+					cv := reflect.New(fieldValue.Type()).Elem()
+					if err == nil {
+						cv.SetInt(int64(v))
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{cv, reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+					} else {
+						callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.Zero(fieldValue.Type()), reflect.ValueOf(err)})
+					}
+				}
+			}
+			mEntry := widget.NewSelect(options, callbackFunc)
+			if !state.firstEntrySet {
+				fgu.firstEntry = mEntry
+				state.firstEntrySet = true
+			}
+
+			if defaultParsed {
+				// Direct field write: the fyne Select fires OnChanged on
+				// every SetSelected — construction must not echo.
+				mEntry.Selected = options[defaultVal]
+			} else {
+				mEntry.PlaceHolder = "Default: " + options[0]
+			}
+
 			fieldSetterFunc = func() {
 				if v, err := textConverter(mEntry.SelectedIndex()); err == nil {
 					fieldValue.SetInt(int64(v))
@@ -1518,15 +1637,26 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			}
 			fieldClearerFunc = func() {
 				fieldValue.SetInt(int64(0))
-				mEntry.SetSelected("")
+				// SetSelected("") is a no-op (empty string is not an
+				// option) — clear Selected directly.
+				if mEntry.Selected != "" {
+					mEntry.Selected = ""
+					mEntry.Refresh()
+				}
 			}
 			entrySetterFunc = func() {
-				mEntry.SetSelectedIndex(int(fieldValue.Int()))
+				selected := ""
+				if idx := int(fieldValue.Int()); idx >= 0 && idx < len(options) {
+					selected = options[idx]
+				}
+				if mEntry.Selected != selected {
+					mEntry.Selected = selected
+					mEntry.Refresh()
+				}
 			}
 			entryDisabler = mEntry.Disable
 			entryEnabler = mEntry.Enable
 
-			state.processedFields[fieldName] = true
 			entry = mEntry
 		} else {
 			// Unknown type, skip
@@ -1551,10 +1681,18 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 
 }
 
-// processStructFields processes all fields in a struct, including embedded structs.
-// It recursively processes embedded (anonymous) struct fields, enabling inheritance support.
-// For field name collisions, the "child wins" strategy is applied (later processed field overrides earlier).
-func (fgu *FormGenUtility) processStructFields(structValue reflect.Value, structType reflect.Type, topValue reflect.Value, state *formFieldState) {
+// fgPendingField is one collected candidate form field with its embedding
+// depth (0 = top-level struct).
+type fgPendingField struct {
+	field reflect.StructField
+	value reflect.Value
+	depth int
+}
+
+// collectStructFields flattens the struct, recursing into embedded
+// (anonymous) structs — enabling inheritance support. Only tagged fields
+// are collected (untagged fields neither render nor shadow).
+func (fgu *FormGenUtility) collectStructFields(structValue reflect.Value, structType reflect.Type, depth int, out *[]fgPendingField) {
 	for i := 0; i < structType.NumField(); i++ {
 		field := structType.Field(i)
 		if !field.IsExported() {
@@ -1565,87 +1703,152 @@ func (fgu *FormGenUtility) processStructFields(structValue reflect.Value, struct
 
 		// Check if this is an embedded (anonymous) struct
 		if field.Anonymous && field.Type.Kind() == reflect.Struct {
-			// Recursively process (embedded) struct fields
-			fgu.processStructFields(fieldValue, field.Type, topValue, state)
+			// Recursively collect (embedded) struct fields
+			fgu.collectStructFields(fieldValue, field.Type, depth+1, out)
 			continue
 		}
 
-		// Process regular field
-		fgu.processField(field, fieldValue, topValue, state)
+		if _, ok := field.Tag.Lookup("formgen"); !ok {
+			continue
+		}
+		*out = append(*out, fgPendingField{field: field, value: fieldValue, depth: depth})
+	}
+}
+
+// dedupeShadowedFields applies Go selector semantics to collected fields:
+// the SHALLOWEST definition of a field name wins (a shadowed embedded field
+// is dropped — it would otherwise render a duplicate form item and steal or
+// leak the name-keyed setter bindings); equal depths keep the first
+// occurrence.
+func dedupeShadowedFields(fields []fgPendingField) []fgPendingField {
+	claimed := make(map[string]int, len(fields))
+	dropped := make(map[int]bool)
+	for i, pf := range fields {
+		name := pf.field.Name
+		j, ok := claimed[name]
+		if !ok {
+			claimed[name] = i
+			continue
+		}
+		if pf.depth < fields[j].depth {
+			dropped[j] = true
+			claimed[name] = i
+		} else {
+			dropped[i] = true
+		}
+	}
+	if len(dropped) == 0 {
+		return fields
+	}
+	out := make([]fgPendingField, 0, len(fields)-len(dropped))
+	for i, pf := range fields {
+		if !dropped[i] {
+			out = append(out, pf)
+		}
+	}
+	return out
+}
+
+// processStructFields processes all tagged fields in a struct, including
+// embedded structs (see collectStructFields / dedupeShadowedFields).
+func (fgu *FormGenUtility) processStructFields(structValue reflect.Value, structType reflect.Type, topValue reflect.Value, state *formFieldState) {
+	var collected []fgPendingField
+	fgu.collectStructFields(structValue, structType, 0, &collected)
+	for _, pf := range dedupeShadowedFields(collected) {
+		fgu.processField(pf.field, pf.value, topValue, state)
 	}
 }
 
 func (fgu *FormGenUtility) createFormItems() (map[string][]*widget.FormItem, []string) {
 	state := &formFieldState{
-		firstEntrySet:     false,
-		radioGroupEntries: make(map[string]*widget.RadioGroup),
-		radioGroupFields:  make(map[string]map[string]reflect.Value),
-		checkGroupEntries: make(map[string]*widget.CheckGroup),
-		checkGroupFields:  make(map[string]map[string]reflect.Value),
-		tabGroupFields:    make(map[string][]*widget.FormItem),
-		tabGroupList:      make([]string, 0),
-		processedFields:   make(map[string]bool),
+		firstEntrySet:       false,
+		radioGroupEntries:   make(map[string]*widget.RadioGroup),
+		radioGroupFields:    make(map[string]map[string]reflect.Value),
+		radioGroupCallbacks: make(map[string]map[string]reflect.Value),
+		checkGroupEntries:   make(map[string]*widget.CheckGroup),
+		checkGroupFields:    make(map[string]map[string]reflect.Value),
+		checkGroupCallbacks: make(map[string]map[string]reflect.Value),
+		tabGroupFields:      make(map[string][]*widget.FormItem),
+		tabGroupList:        make([]string, 0),
 	}
+
+	// Construction applies initial values (defaults, placeholder sync) —
+	// never echo the onchange callbacks.
+	prevApplying := fgu.applying
+	fgu.applying = true
+	defer func() { fgu.applying = prevApplying }()
 
 	for i := range fgu.s {
 		if fgu.s[i] == nil {
-			logutil.Debug("formgen", "entry %d is nil — skipped", i)
+			logutil.Warn("formgen", "entry %d is nil — skipped", i)
 			continue
 		}
 		v := reflect.Indirect(reflect.ValueOf(fgu.s[i]))
 		if !v.IsValid() || v.Kind() != reflect.Struct {
-			logutil.Debug("formgen", "entry %d is %T (not a struct or a nil struct pointer) — skipped", i, fgu.s[i])
+			logutil.Warn("formgen", "entry %d is %T (not a struct or a nil struct pointer) — skipped", i, fgu.s[i])
+			continue
+		}
+		if !v.CanAddr() {
+			logutil.Warn("formgen", "entry %d is %T (struct value, not a pointer — the copy cannot receive submitted values) — skipped", i, fgu.s[i])
 			continue
 		}
 		t := v.Type()
 
 		// Process all fields including embedded structs
 		fgu.processStructFields(v, t, v, state)
-
-		for _, v := range state.tabGroupFields {
-			fgu.formItems = append(fgu.formItems, v...)
-		}
 	}
+
+	// Accumulate the flat form ONCE, tabs in first-seen order (iterating
+	// the tab map — let alone once per struct — gave nondeterministic,
+	// duplicated items for multi-struct forms).
+	for _, tab := range state.tabGroupList {
+		fgu.formItems = append(fgu.formItems, state.tabGroupFields[tab]...)
+	}
+
+	logutil.Debug("formgen", "built %d form item(s) in %d tab(s) from %d source entrie(s)", len(fgu.formItems), len(state.tabGroupList), len(fgu.s))
 
 	return state.tabGroupFields, state.tabGroupList
 }
 
-/*
-NewFormGenDialog is a utility function for dynamically generating form dialog.
-It takes in a struct and creates a form dialog based on the struct's exported
-fields that use the `formgen` tag.
-
-Parameters:
-
-  - s (interface{}): The struct based on which the form dialog will be created.
-  - title (string): The title of the form dialog.
-  - confirm (string): The label for the confirm button.
-  - dismiss (string): The label for the dismiss button.
-  - onSubmit (func(bool)): Callback called when form is submitted (true=confirmed).
-  - w (fyne.Window): The parent window for the form dialog.
-  - minSize (fyne.Size): The minimum size of the form dialog.
-
-Returns:
-
-- *FormGenUtility: A pointer to the FormGenUtility instance.
-
-Example Usage:
-
-	type User struct {
-	    Name string `formgen:"desc=[Name];isrequired"`
-	    Age  int    `formgen:"desc=[Age];default=[25];min=[0]"`
-	}
-
-	user := User{Name: "John", Age: 25}
-
-	fgu := NewFormGenDialog(user, "User Form", "OK", "Cancel", func(b bool) {
-	    if b {
-	        fmt.Println("Form Submitted")
-	    } else {
-	        fmt.Println("Form Dismissed")
-	    }
-	}, window, fyne.NewSize(300, 200))
-*/
+// NewFormGenDialog is a utility function for dynamically generating a form
+// dialog. It takes one or more structs and creates all form presentations
+// (flat dialog, scrollable dialog, tabbed dialog, embeddable widget — see
+// FormGenUtility §Presentations) based on the structs' exported fields that
+// carry the `formgen` tag.
+//
+// Parameters:
+//   - s ([]interface{}): pointers to the structs the form will be created
+//     from (a struct passed by value is skipped — see FormGenUtility).
+//   - title (string): The title of the form dialog.
+//   - confirm (string): The label for the confirm button (flat dialog).
+//   - dismiss (string): The label for the dismiss button (flat dialog).
+//   - onSubmit (func(bool)): Callback called when the form is submitted
+//     (true=confirmed). Re-assigning fgu.OnSubmit later replaces it on
+//     every presentation path.
+//   - w (fyne.Window): The parent window for the dialogs.
+//   - minSize (fyne.Size): Minimum size; each presentation is at least as
+//     large as both this and its own computed content size.
+//
+// Returns:
+//
+// - *FormGenUtility: A pointer to the FormGenUtility instance.
+//
+// Example Usage:
+//
+//	type User struct {
+//	    Name string `formgen:"desc=[Name];isrequired"`
+//	    Age  int    `formgen:"desc=[Age];default=[25];min=[0]"`
+//	}
+//
+//	user := User{Name: "John", Age: 25}
+//
+//	fgu := NewFormGenDialog([]interface{}{&user}, "User Form", "OK", "Cancel", func(b bool) {
+//	    if b {
+//	        fmt.Println("Form Submitted")
+//	    } else {
+//	        fmt.Println("Form Dismissed")
+//	    }
+//	}, window, fyne.NewSize(300, 200))
 func NewFormGenDialog(s []interface{}, title, confirm, dismiss string, onSubmit func(bool), w fyne.Window, minSize fyne.Size) *FormGenUtility {
 	fgu := &FormGenUtility{
 		s:             s,
@@ -1664,30 +1867,20 @@ func NewFormGenDialog(s []interface{}, title, confirm, dismiss string, onSubmit 
 
 	fgu.formDialog = dialog.NewForm(title, confirm, dismiss, fgu.formItems, func(b bool) {
 		if b {
-			for _, o := range fgu.fieldSetter {
-				o()
-			}
+			fgu.runFieldSetters()
 		}
-		if onSubmit != nil {
-			onSubmit(b)
-		}
+		fgu.notifySubmit(b)
 	}, w)
 
 	fgu.formWidget = widget.NewForm(fgu.formItems...)
 
 	fgu.formWidget.OnSubmit = func() {
-		for _, o := range fgu.fieldSetter {
-			o()
-		}
-		if fgu.OnSubmit != nil {
-			fgu.OnSubmit(true)
-		}
+		fgu.runFieldSetters()
+		fgu.notifySubmit(true)
 		fgu.scrollableDialog.Hide()
 	}
 	fgu.formWidget.OnCancel = func() {
-		if fgu.OnSubmit != nil {
-			fgu.OnSubmit(false)
-		}
+		fgu.notifySubmit(false)
 		fgu.scrollableDialog.Hide()
 	}
 
@@ -1710,7 +1903,7 @@ func NewFormGenDialog(s []interface{}, title, confirm, dismiss string, onSubmit 
 	if minSize.Width > mw {
 		mw = minSize.Width
 	}
-	if minSize.Height < mh {
+	if minSize.Height > mh {
 		mh = minSize.Height
 	}
 	fgu.scrollMinSize = fyne.NewSize(mw, mh)
@@ -1718,28 +1911,21 @@ func NewFormGenDialog(s []interface{}, title, confirm, dismiss string, onSubmit 
 	// groupedForms
 	tabItems := make([]*container.TabItem, len(tabbedFormItems))
 
-	// need to implement validation!
 	okButton := widget.NewButton("Ok", func() {
-		for _, o := range fgu.fieldSetter {
-			o()
-		}
-		if fgu.OnSubmit != nil {
-			fgu.OnSubmit(true)
-		}
+		fgu.runFieldSetters()
+		fgu.notifySubmit(true)
 		fgu.tabbedScrollableDialog.Hide()
 	})
 	cancelButton := widget.NewButton("Cancel", func() {
-		if fgu.OnSubmit != nil {
-			fgu.OnSubmit(false)
-		}
+		fgu.notifySubmit(false)
 		fgu.tabbedScrollableDialog.Hide()
 	})
 
 	validations := make([]error, len(tabOrder))
-	validationFunc := func(i int, e error) {
-		validations[i] = e
-		for i := range validations {
-			if validations[i] != nil {
+	validationFunc := func(idx int, e error) {
+		validations[idx] = e
+		for k := range validations {
+			if validations[k] != nil {
 				okButton.Disable()
 				return
 			}
@@ -1773,46 +1959,55 @@ func NewFormGenDialog(s []interface{}, title, confirm, dismiss string, onSubmit 
 	return fgu
 }
 
+// runFieldSetters writes the current entry contents back into the bound
+// struct fields; fields whose entries currently fail validation are skipped
+// (the entry stays flagged invalid by the form/dialog).
+func (fgu *FormGenUtility) runFieldSetters() {
+	for _, o := range fgu.fieldSetter {
+		o()
+	}
+}
+
+// notifySubmit invokes the CURRENT fgu.OnSubmit (read at submit time, so it
+// can be replaced after construction on every presentation path).
+func (fgu *FormGenUtility) notifySubmit(b bool) {
+	if fgu.OnSubmit != nil {
+		fgu.OnSubmit(b)
+	}
+}
+
+// FormGenKeepValueOption selects how a presentation syncs entry contents
+// and struct values when it is retrieved or shown.
 type FormGenKeepValueOption int
 
 const (
+	// KeepStructExceptOnFirstShow shows an untouched (placeholder-only)
+	// form the first time and syncs entries FROM the struct on every later
+	// show — the "new item, then edit" flow.
 	KeepStructExceptOnFirstShow FormGenKeepValueOption = iota
+	// KeepStruct syncs entries FROM the struct on every show.
 	KeepStruct
+	// KeepEntry leaves both entries and struct untouched.
 	KeepEntry
+	// ResetStruct clears the struct fields AND the entries.
 	ResetStruct
 )
 
-/*
-GetDialog is a method of the FormGenUtility type that returns the generated form dialog.
+// applyKeepValues implements the FormGenKeepValueOption contract shared by
+// every presentation entry point. It is a programmatic sync: onchange
+// callbacks never fire from here.
+func (fgu *FormGenUtility) applyKeepValues(keepStructValues FormGenKeepValueOption) {
+	prev := fgu.applying
+	fgu.applying = true
+	defer func() { fgu.applying = prev }()
 
-Parameters:
-  - keepStructValues (FormGenKeepValueOption): A flag to indicate whether to keep or discard the values in the form entries.
-
-Returns:
-
-- *dialog.FormDialog: The form dialog generated by the NewFormGenDialog function.
-
-Example Usage:
-
-	fgu := NewFormGenDialog(user, "User Form", "OK", "Cancel", onSubmitFunc, window, fyne.NewSize(300, 200))
-
-	// Save current values and get the form dialog
-	dialog := fgu.GetDialog(true)
-*/
-func (fgu *FormGenUtility) GetDialog(keepStructValues FormGenKeepValueOption) *dialog.FormDialog {
 	switch keepStructValues {
 	case KeepStructExceptOnFirstShow:
 		if !fgu.firstShow {
-			for _, o := range fgu.entrySetter {
-				o()
-			}
+			fgu.syncAllEntries()
 		}
 	case KeepStruct:
-		for _, o := range fgu.entrySetter {
-			o()
-		}
-	case KeepEntry:
-
+		fgu.syncAllEntries()
 	case ResetStruct:
 		for _, o := range fgu.formClearer {
 			o()
@@ -1820,190 +2015,105 @@ func (fgu *FormGenUtility) GetDialog(keepStructValues FormGenKeepValueOption) *d
 	}
 
 	fgu.firstShow = false
+}
+
+// syncAllEntries pushes every struct field value into its entry.
+func (fgu *FormGenUtility) syncAllEntries() {
+	for _, o := range fgu.entrySetter {
+		o()
+	}
+}
+
+// GetDialog applies the keep-values option and returns the generated flat
+// dialog.Form. Only one FormGenUtility presentation may be shown/attached
+// at a time (they share the same field widgets).
+//
+// Example Usage:
+//
+//	fgu := NewFormGenDialog([]interface{}{&user}, "User Form", "OK", "Cancel", onSubmitFunc, window, fyne.NewSize(300, 200))
+//	fgu.GetDialog(KeepStruct).Show()
+func (fgu *FormGenUtility) GetDialog(keepStructValues FormGenKeepValueOption) *dialog.FormDialog {
+	fgu.applyKeepValues(keepStructValues)
 	return fgu.formDialog
 }
 
-/*
-ShowDialog is a method of the FormGenUtility type that shows the generated form dialog.
-
-Parameters:
-  - keepStructValues (FormGenKeepValueOption): A flag to indicate whether to keep or discard the values in the form entries.
-
-Example Usage:
-
-	fgu := NewFormGenDialog(user, "User Form", "OK", "Cancel", onSubmitFunc, window, fyne.NewSize(300, 200))
-
-	// Show dialog with current values
-	fgu.ShowDialog(true)
-
-func (fgu *FormGenUtility) ShowDialog(keepStructValues FormGenKeepValueOption) {
-	switch keepStructValues {
-	case KeepStructExceptOnFirstShow:
-		if !fgu.firstShow {
-			for _, o := range fgu.entrySetter {
-				o()
-			}
-		}
-	case KeepStruct:
-		for _, o := range fgu.entrySetter {
-			o()
-		}
-	case KeepEntry:
-
-	case ResetStruct:
-		for _, o := range fgu.formClearer {
-			o()
-		}
-	}
-
-	fgu.firstShow = false
-
-	fgu.formDialog.Show()
-	if fgu.firstEntry != nil {
-		fgu.w.Canvas().Focus(fgu.firstEntry)
-	}
-}
-*/
-/*
-GetWidget is a method of the FormGenUtility type that returns the generated form widget.
-Differently from dialog.Form (GetDialog), the widget can be added to a custom CanvasObject
-and further customized where necessary. It does not include ok and cancel buttons, which
-need to be created manually and call the OnSubmit (or OnCancel) functions
-
-Parameters:
-  - keepStructValues (FormGenKeepValueOption): A flag to indicate whether to keep or discard the values in the form entries.
-
-Returns:
-- *widget.Form: The form widget generated by the NewFormGenDialog function.
-
-Example Usage:
-
-	fgu := NewFormGenDialog(user, "User Form", "OK", "Cancel", onSubmitFunc, window, fyne.NewSize(300, 200))
-
-	// Retrieve the form widget with current values
-	widget := fgu.GetWidget(true)
-*/
+// GetWidget applies the keep-values option and returns the generated bare
+// widget.Form. Differently from the dialog presentations (GetDialog), the
+// widget can be added to a custom CanvasObject and further customized where
+// necessary. It embeds its own submit/cancel buttons driven by OnSubmit /
+// OnCancel (which also hide the scrollable dialog — harmless when unused);
+// set both to nil to hide them and drive the form manually.
+// Only one FormGenUtility presentation may be shown/attached at a time
+// (they share the same field widgets).
+//
+// Example Usage:
+//
+//	fgu := NewFormGenDialog([]interface{}{&user}, "User Form", "OK", "Cancel", onSubmitFunc, window, fyne.NewSize(300, 200))
+//	form := fgu.GetWidget(KeepStruct)
 func (fgu *FormGenUtility) GetWidget(keepStructValues FormGenKeepValueOption) *widget.Form {
-	switch keepStructValues {
-	case KeepStructExceptOnFirstShow:
-		if !fgu.firstShow {
-			for _, o := range fgu.entrySetter {
-				o()
-			}
-		}
-	case KeepStruct:
-		for _, o := range fgu.entrySetter {
-			o()
-		}
-	case KeepEntry:
-
-	case ResetStruct:
-		for _, o := range fgu.formClearer {
-			o()
-		}
-	}
-
-	fgu.firstShow = false
-
+	fgu.applyKeepValues(keepStructValues)
 	return fgu.formWidget
 }
 
-/*
-FocusOnFirstEntry is a method of the FormGenUtility type that performs the action of focussing on the first entry field of the form.
-
-Example Usage:
-
-	fgu := NewFormGenDialog(user, "User Form", "OK", "Cancel", onSubmitFunc, window, fyne.NewSize(300, 200))
-
-	// Focus on the first entry field of the form
-	fgu.FocusOnFirstEntry()
-
-The FocusOnFirstEntry method does not have any parameters and does not return any value.
-
-This method checks if there is at least one entry in the form, selects the first and then
-sets the focus to this field. This action is especially useful after the form dialog is shown
-to the user, to immediately allow the user to start entering data into the form without
-having to manually click on the first entry field.
-*/
+// FocusOnFirstEntry sets the keyboard focus on the first entry field of the
+// form. Radio / check group widgets do not register as the first entry, so
+// the focus lands on the first plain field (entries, checks, checkboxes and
+// selects included); it is a no-op when the form has only groups or no
+// fields at all. Useful right after showing a presentation so the user can
+// type without clicking.
+//
+// Example Usage:
+//
+//	fgu := NewFormGenDialog([]interface{}{&user}, "User Form", "OK", "Cancel", onSubmitFunc, window, fyne.NewSize(300, 200))
+//	fgu.ShowScrollableDialog(KeepStruct)
+//	fgu.FocusOnFirstEntry()
 func (fgu *FormGenUtility) FocusOnFirstEntry() {
 	if fgu.firstEntry != nil {
 		fgu.w.Canvas().Focus(fgu.firstEntry)
 	}
 }
 
-/*
-ShowScrollableDialog shows a scrollable form dialog.
-Unlike the standard dialog.Form which does not scroll when content exceeds the viewport,
-this method shows a pre-instantiated custom dialog with a scrollable form container.
-
-Parameters:
-  - keepStructValues: A flag to indicate whether to keep or discard the values in the form entries.
-
-Example Usage:
-
-	fgu := NewFormGenDialog(config, "Config", "Save", "Cancel", onSubmitFunc, window, fyne.NewSize(400, 300))
-	fgu.ShowScrollableDialog(KeepStruct)
-*/
+// ShowScrollableDialog applies the keep-values option and shows the
+// scrollable form dialog. Unlike the standard dialog.Form, which does not
+// scroll when content exceeds the viewport, this custom dialog wraps the
+// form in a scroll container (sized at least minSize, see
+// NewFormGenDialog), then focuses the first entry.
+//
+// Example Usage:
+//
+//	fgu := NewFormGenDialog([]interface{}{&config}, "Config", "Save", "Cancel", onSubmitFunc, window, fyne.NewSize(400, 300))
+//	fgu.ShowScrollableDialog(KeepStruct)
 func (fgu *FormGenUtility) ShowScrollableDialog(keepStructValues FormGenKeepValueOption) {
-	// Handle value keeping logic
-	switch keepStructValues {
-	case KeepStructExceptOnFirstShow:
-		if !fgu.firstShow {
-			for _, o := range fgu.entrySetter {
-				o()
-			}
-		}
-	case KeepStruct:
-		for _, o := range fgu.entrySetter {
-			o()
-		}
-	case ResetStruct:
-		for _, o := range fgu.formClearer {
-			o()
-		}
-	}
-	fgu.firstShow = false
+	fgu.applyKeepValues(keepStructValues)
 
 	if fgu.scrollableDialog != nil {
 		fgu.scrollableDialog.Resize(fgu.scrollMinSize)
 		fgu.scrollableDialog.Show()
 	}
 
-	// Focus first entry
-	if fgu.firstEntry != nil {
-		fgu.w.Canvas().Focus(fgu.firstEntry)
-	}
+	fgu.FocusOnFirstEntry()
 }
 
+// ShowTabbedScrollableDialog applies the keep-values option and shows the
+// tabbed scrollable dialog: one tab per distinct `tab` tag value (all
+// fields default to "General"), each tab a scrollable form over the fields'
+// shared widgets, closed by its own Ok/Cancel buttons. Ok applies all field
+// setters (invalid entries are skipped); the button stays disabled while
+// any tab fails validation. It then focuses the first entry.
+//
+// Example Usage:
+//
+//	fgu := NewFormGenDialog([]interface{}{&config}, "Config", "Save", "Cancel", onSubmitFunc, window, fyne.NewSize(400, 300))
+//	fgu.ShowTabbedScrollableDialog(KeepStruct)
 func (fgu *FormGenUtility) ShowTabbedScrollableDialog(keepStructValues FormGenKeepValueOption) {
-	// Handle value keeping logic
-	switch keepStructValues {
-	case KeepStructExceptOnFirstShow:
-		if !fgu.firstShow {
-			for _, o := range fgu.entrySetter {
-				o()
-			}
-		}
-	case KeepStruct:
-		for _, o := range fgu.entrySetter {
-			o()
-		}
-	case ResetStruct:
-		for _, o := range fgu.formClearer {
-			o()
-		}
-	}
-	fgu.firstShow = false
+	fgu.applyKeepValues(keepStructValues)
 
 	if fgu.tabbedScrollableDialog != nil {
 		fgu.tabbedScrollableDialog.Resize(fgu.scrollMinSize)
 		fgu.tabbedScrollableDialog.Show()
 	}
 
-	// Focus first entry
-	if fgu.firstEntry != nil {
-		fgu.w.Canvas().Focus(fgu.firstEntry)
-	}
+	fgu.FocusOnFirstEntry()
 }
 
 // --------------------------------------------------------------------------------
@@ -2121,7 +2231,8 @@ var unitMap = map[string]uint64{
 // A duration string is a possibly signed sequence of
 // decimal numbers, each with optional fraction and a unit suffix,
 // such as "300ms", "-1.5h" or "2h45m".
-// Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".
+// Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h",
+// plus the extensions "d" (24h), "w" (7d), "mo" (30d) and "y" (365d).
 func ParseDurationExtended(s string) (time.Duration, error) {
 	// [-+]?([0-9]*(\.[0-9]*)?[a-z]+)+
 	orig := s
@@ -2221,8 +2332,9 @@ func ParseDurationExtended(s string) (time.Duration, error) {
 	return time.Duration(d), nil
 }
 
-// format formats the representation of d into the end of buf and
-// returns the offset of the first character.
+// formatDuration formats the representation of d into the end of buf and
+// returns the offset of the first character. Extended over the stdlib
+// original: it emits days and years units (25h renders "1d1h0m0s").
 func formatDuration(d time.Duration) string {
 	// Largest time is 2540400h10m10.000000000s
 	w := 200
