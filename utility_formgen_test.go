@@ -523,13 +523,24 @@ func fgEntryFor(t *testing.T, fgu *FormGenUtility, desc string) *widget.Entry {
 	return ent
 }
 
+// fgPickerFor returns the MiniDateTimePicker a time.Time field renders as
+// (2026-12-27: time.Time rows are value-bound pickers, not text entries).
+func fgPickerFor(t *testing.T, fgu *FormGenUtility, desc string) *MiniDateTimePicker {
+	t.Helper()
+	p, ok := fgItem(t, fgu, desc).(*MiniDateTimePicker)
+	if !ok {
+		t.Fatalf("%s did not produce a MiniDateTimePicker", desc)
+	}
+	return p
+}
+
 func TestFG12TypeRoundTrips(t *testing.T) {
 	w := p03Window(t)
 	v := &fgKinds{}
 
 	fgu := NewFormGenDialog([]interface{}{v}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
 
-	// struct → entries
+	// struct → entries (time.Time syncs into its picker as a VALUE)
 	pStr := "ptr"
 	i := 7
 	f := 1.5
@@ -544,14 +555,17 @@ func TestFG12TypeRoundTrips(t *testing.T) {
 	v.TS = ts
 	v.DUR = 90 * time.Minute
 	v.LIST = []string{"a", "b"}
-	for _, name := range []string{"Str", "PStr", "I8", "I", "PI", "F64", "PF64", "TS", "DUR", "LIST"} {
+	for _, name := range []string{"Str", "PStr", "I8", "I", "PI", "F64", "PF64", "DUR", "LIST"} {
 		fgu.OverrideEntry(name)
+	}
+	fgu.OverrideEntry("TS")
+	if got := fgPickerFor(t, fgu, "TS").Value(); !got.Equal(ts) {
+		t.Errorf("TS picker value = %v, want %v", got, ts)
 	}
 
 	wantTexts := map[string]string{
 		"Str": "plain", "PStr": "ptr", "I8": "5", "I": "42", "PI": "7",
-		"F64": "-2.25", "PF64": "1.5", "TS": "02-Jan-2026 03:04:05 UTC",
-		"DUR": "1h30m0s", "LIST": "a\nb\n",
+		"F64": "-2.25", "PF64": "1.5", "DUR": "1h30m0s", "LIST": "a\nb\n",
 	}
 	for desc, want := range wantTexts {
 		if got := fgEntryFor(t, fgu, desc).Text; got != want {
@@ -567,7 +581,8 @@ func TestFG12TypeRoundTrips(t *testing.T) {
 	fgEntryFor(t, fgu, "PI").SetText("8")
 	fgEntryFor(t, fgu, "F64").SetText("0.5")
 	fgEntryFor(t, fgu, "PF64").SetText("3.25")
-	fgEntryFor(t, fgu, "TS").SetText("03-Feb-2026 10:00:00 UTC")
+	ts2 := time.Date(2026, 2, 3, 10, 0, 0, 0, time.UTC)
+	fgPickerFor(t, fgu, "TS").SetValue(ts2) // value round-trip (was a text round-trip)
 	fgEntryFor(t, fgu, "DUR").SetText("2d")
 	fgEntryFor(t, fgu, "LIST").SetText("x\ny")
 	for _, name := range []string{"Str", "PStr", "I8", "I", "PI", "F64", "PF64", "TS", "DUR", "LIST"} {
@@ -603,14 +618,20 @@ func TestFG12PointerAndEmptySemantics(t *testing.T) {
 
 	fgu := NewFormGenDialog([]interface{}{v}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
 
-	// nil pointers / zero values sync to empty texts (zero time included)
-	for _, name := range []string{"PStr", "PI", "PF64", "TS", "DUR"} {
+	// nil pointers / zero values sync to empty texts (zero time → empty picker)
+	for _, name := range []string{"PStr", "PI", "PF64", "DUR"} {
 		fgu.OverrideEntry(name)
 	}
-	for _, desc := range []string{"PStr", "PI", "PF64", "TS", "DUR"} {
+	for _, desc := range []string{"PStr", "PI", "PF64", "DUR"} {
 		if got := fgEntryFor(t, fgu, desc).Text; got != "" {
 			t.Errorf("%s empty-value entry text = %q, want \"\"", desc, got)
 		}
+	}
+	fgu.OverrideEntry("TS")
+	pTS := fgPickerFor(t, fgu, "TS")
+	if !pTS.Value().IsZero() || pTS.calendar.Date != nil || pTS.timeEntry.Text != "" {
+		t.Errorf("zero time field did not empty the picker: value=%v date=%v text=%q",
+			pTS.Value(), pTS.calendar.Date, pTS.timeEntry.Text)
 	}
 
 	// cleared entries reset the pointer fields to nil
@@ -644,8 +665,23 @@ func TestFG12ValidationBounds(t *testing.T) {
 	if err := fgEntryFor(t, fgu, "F64").Validator("abc"); err == nil {
 		t.Error("non-numeric float accepted")
 	}
-	if err := fgEntryFor(t, fgu, "TS").Validator("not-a-time"); err == nil {
-		t.Error("garbage timestamp accepted")
+	// time.Time picker: value-bound, no text validator — an invalid pick
+	// leaves the committed value intact (the picker reports its own state
+	// via Validate()). Sync the zero field first (construction prefilled the
+	// picker with the implicit "now" default).
+	fgu.OverrideEntry("TS")
+	pTS := fgPickerFor(t, fgu, "TS")
+	if err := pTS.Validate(); err != nil {
+		t.Errorf("empty non-required picker rejected: %v", err)
+	}
+	pTS.timeEntry.SetText("25:99")
+	pTS.timeEntry.OnSubmitted(pTS.timeEntry.Text) // garbage submit
+	if !pTS.Value().IsZero() {
+		t.Errorf("garbage submit changed the value: %v", pTS.Value())
+	}
+	fgu.OverrideField("TS")
+	if !v.TS.IsZero() {
+		t.Errorf("OverrideField wrote the unchanged-zero picker: TS=%v", v.TS)
 	}
 	if err := fgEntryFor(t, fgu, "DUR").Validator("7"); err == nil {
 		t.Error("unit-less duration accepted")
@@ -937,6 +973,129 @@ func TestFGHarnessTypes(t *testing.T) {
 	if v.Type() != reflect.TypeOf(fgLevel(0)) {
 		t.Fatalf("harness drift: fgDropCB.L type = %v", v.Type())
 	}
+}
+
+// ---------------------------------------------------------------------------
+// time.Time → MiniDateTimePicker binding (2026-12-27 datetimepicker session)
+// ---------------------------------------------------------------------------
+
+type fgTimeCB struct {
+	TS time.Time `formgen:"desc=[TS];min=[01-Jan-2026 00:00:00];max=[31-Dec-2026 23:59:59];isrequired;onchange=[OnTS]"`
+	S  string    `formgen:"desc=[S]"`
+
+	calls int
+}
+
+func (f *fgTimeCB) OnTS(v time.Time, err error) { f.calls++ }
+
+func TestFG16TimePickerBinding(t *testing.T) {
+	t.Run("programmatic syncs stay silent, user commit fires once", func(t *testing.T) {
+		w := p03Window(t)
+		v := &fgTimeCB{TS: dtAt(2026, 6, 1, 12, 0, 0)}
+		fgu := NewFormGenDialog([]interface{}{v}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
+		if v.calls != 0 {
+			t.Fatalf("construction fired onchange %d time(s)", v.calls)
+		}
+
+		fgu.GetWidget(KeepStruct) // syncs the picker from the field
+		fgu.OverrideEntry("TS")
+		p := fgPickerFor(t, fgu, "TS")
+		if v.calls != 0 {
+			t.Fatalf("keep-values syncs fired onchange %d time(s), want 0", v.calls)
+		}
+		if !p.Value().Equal(v.TS) {
+			t.Errorf("picker not synced: %v, want %v", p.Value(), v.TS)
+		}
+
+		p.timeEntry.SetText("10:11:12")
+		p.timeEntry.OnSubmitted(p.timeEntry.Text) // user commit
+		if v.calls != 1 {
+			t.Fatalf("user commit fired onchange %d time(s), want exactly 1", v.calls)
+		}
+		got := p.Value()
+		if got.Hour() != 10 || got.Minute() != 11 || got.Second() != 12 {
+			t.Errorf("picker after user commit = %v", got)
+		}
+	})
+
+	t.Run("min/max tags gate via picker validation, invalid leaves field untouched", func(t *testing.T) {
+		w := p03Window(t)
+		v := &fgTimeCB{TS: dtAt(2025, 1, 1, 0, 0, 0)} // below min
+		fgu := NewFormGenDialog([]interface{}{v}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
+		form := fgu.GetWidget(KeepStruct)
+
+		p := fgPickerFor(t, fgu, "TS")
+		if err := p.Validate(); err == nil {
+			t.Error("out-of-min picker validates clean")
+		}
+		if err := form.Validate(); err == nil {
+			t.Error("form did not surface the picker's range error (submit must gate)")
+		}
+
+		fgu.OverrideField("TS")
+		if v.TS.Year() != 2025 {
+			t.Errorf("OverrideField wrote an invalid picker value: %v", v.TS)
+		}
+
+		p.SetValue(dtAt(2026, 5, 5, 8, 0, 0)) // programmatic fix (mirror)
+		if err := form.Validate(); err != nil {
+			t.Fatalf("in-range value still gating: %v", err)
+		}
+		fgu.OverrideField("TS")
+		if !v.TS.Equal(dtAt(2026, 5, 5, 8, 0, 0)) {
+			t.Errorf("TS = %v, want the in-range picker value", v.TS)
+		}
+	})
+
+	t.Run("isrequired zero picker gates the form", func(t *testing.T) {
+		w := p03Window(t)
+		v := &fgTimeCB{}
+		fgu := NewFormGenDialog([]interface{}{v}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
+		form := fgu.GetWidget(KeepStruct) // syncs zero → empty picker
+
+		p := fgPickerFor(t, fgu, "TS")
+		if err := p.Validate(); err == nil {
+			t.Error("required empty picker validates clean")
+		}
+		if err := form.Validate(); err == nil {
+			t.Error("form did not surface the required-empty picker error")
+		}
+		p.SetValue(dtAt(2026, 7, 1, 0, 0, 0))
+		if err := form.Validate(); err != nil {
+			t.Errorf("after picking a value form still gates: %v", err)
+		}
+	})
+
+	t.Run("FocusOnFirstEntry skips the picker row", func(t *testing.T) {
+		w := p03Window(t)
+		v := &fgTimeCB{}
+		fgu := NewFormGenDialog([]interface{}{v}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
+		fgu.GetWidget(KeepStruct)
+
+		ent, ok := fgu.firstEntry.(*widget.Entry)
+		if !ok {
+			t.Fatalf("firstEntry is %T, want the string Entry (picker is not Focusable)", fgu.firstEntry)
+		}
+		if ent != fgEntryFor(t, fgu, "S") {
+			t.Error("firstEntry did not land on the first plain field after the picker")
+		}
+	})
+
+	t.Run("Disable/Entry act on the whole picker", func(t *testing.T) {
+		w := p03Window(t)
+		v := &fgTimeCB{}
+		fgu := NewFormGenDialog([]interface{}{v}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
+		p := fgPickerFor(t, fgu, "TS")
+
+		fgu.DisableEntry("TS")
+		if !p.Disabled() || !p.timeEntry.Disabled() || !p.calendar.Disabled() {
+			t.Error("DisableEntry did not reach the picker composite")
+		}
+		fgu.EnableEntry("TS")
+		if p.Disabled() || p.timeEntry.Disabled() {
+			t.Error("EnableEntry did not re-enable the picker composite")
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------

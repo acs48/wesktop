@@ -196,6 +196,10 @@ func main() {
 			"     the CURRENT handler runs.\n" +
 			"FG9  'Build bad-input form' logs nothing except 2 items; the console shows\n" +
 			"     the WARN skip/disable lines (also watch the startup DEBUG summary).\n\n" +
+			"DP   The 'Start time' row (Timing tab) is a MiniDateTimePicker: pick a\n" +
+			"     date or type HH:MM:SS + Enter to commit; the sync/reset buttons push\n" +
+			"     values into it WITHOUT any log lines, and it never steals the\n" +
+			"     initial keyboard focus (not Focusable).\n\n" +
 			"Presentations SHARE one set of widgets — show ONE at a time; close any\n" +
 			"dialog before pressing 'Embed'.")
 	infoCard := widget.NewCard("wesktop FormGen — revision test bench",

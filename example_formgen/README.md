@@ -20,7 +20,7 @@ construction DEBUG summaries, and the WARN skip/disable lines that the
 | Card | Behavior |
 |------|----------|
 | 1. Presentations | flat / scrollable / tabbed / embedded — built over ONE shared field-widget set; only one visible at a time. Tab order = first-seen (`General`, `Timing`, `Net`), deterministic for multi-struct forms (FG1); `minSize` acts as a minimum on both axes (FG2) |
-| 2. Programmatic sync | `OverrideEntry`/`ResetStruct` push struct values into the entries WITHOUT firing any `onchange` (FG6, `applying` guard); a nil `*bool` syncs to the visible `default` option; reset clears dropdowns (FG4) |
+| 2. Programmatic sync | `OverrideEntry`/`ResetStruct` push struct values into the entries WITHOUT firing any `onchange` (FG6, `applying` guard); a nil `*bool` syncs to the visible `default` option; reset clears dropdowns (FG4); the `Start time` MiniDateTimePicker row syncs silently too (SetValue is never a user change) |
 | 3. User interaction | `onchange` fires only from real edits — dropdowns get the **named int type** (not the option string), radio/check groups fan out to **every** member's callback with its own bool (FG5) |
 | 4. OnSubmit swap | all submit paths read the CURRENT `fgu.OnSubmit` (FG8) — confirm from any presentation |
 | 5. Bad inputs | nil / int / nil-pointer / by-value struct entries are skipped with WARN lines (FG9 — by-value would panic on submit); a wrong-`onchange`-argument callback is disabled at construction with a WARN; unexported embedded fields never render (FG3 note) |

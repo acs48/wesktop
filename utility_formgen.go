@@ -96,9 +96,11 @@ func FormGenTagParser(tag string) map[string]string {
 //   - float32, float64 and their pointer versions
 //   - bool (checkbox, or radio-group / check-group member) and *bool
 //     (three-state select: true / false / default)
-//   - time.Time ("02-Jan-2006 15:04:05 MST" layout, zone-optional local
-//     also parsed; the default may be "now") and time.Duration (see
-//     ParseDurationExtended — the stdlib units plus d/w/mo/y)
+//   - time.Time (bound to a MiniDateTimePicker: date popup + HH:MM:SS
+//     entry; the default may be "now"; min/max tags enforce the picker's
+//     bounds; values round-trip as time.Time, never as text) and
+//     time.Duration (see ParseDurationExtended — the stdlib units plus
+//     d/w/mo/y)
 //   - []string (multi-line entry, one element per line)
 //   - int alias for dropdown select entry only, e.g. type weekday int
 //     with an options=[A|||B|||C] tag
@@ -142,6 +144,16 @@ func FormGenTagParser(tag string) map[string]string {
 //     OverrideEntry are programmatic and never echo into the callback. In a
 //     radio / check group every member carrying `onchange` is notified with
 //     its own new bool state.
+//   - time.Time fields render as a MiniDateTimePicker. Syncing a field in
+//     (OverrideEntry / keep-struct shows) mirrors the value into the picker
+//     WITHOUT firing onchange (SetValue is programmatic-silent); a user
+//     commit fires onchange once with the committed value and a nil error
+//     (the picker only commits valid, in-range datetimes). Submitting
+//     writes the picker's committed value; while the picker is invalid
+//     (required-but-empty, out of the min/max bounds, or mid-incomplete
+//     input) the field is left untouched and the hosting form/dialog gates
+//     its submit button via fyne.Validatable. A zero field with isrequired
+//     therefore keeps Ok disabled until the user picks a value.
 //   - Every method must run on the UI goroutine (plain Fyne widget
 //     access; no dataconnector listener involved).
 //
@@ -159,7 +171,10 @@ func FormGenTagParser(tag string) map[string]string {
 // ShowDialog-equivalent behaviour is provided by GetDialog+Show; the first
 // show under KeepStructExceptOnFirstShow intentionally displays an empty
 // form (tag defaults as placeholders — "new item" flow) and confirming
-// untouched required-with-default fields applies those defaults.
+// untouched required-with-default fields applies those defaults. time.Time
+// pickers are the exception: the default is PRE-FILLED into the picker as a
+// real value (there is no placeholder state on a picker), so the first show
+// already displays it and confirming an untouched field writes it.
 type FormGenUtility struct {
 	s []any
 
@@ -1282,11 +1297,12 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		entryEnabler = mEntry.Enable
 		entry = mEntry
 	case reflect.TypeOf(time.Time{}):
-		mEntry := widget.NewEntry()
-		if !state.firstEntrySet {
-			fgu.firstEntry = mEntry
-			state.firstEntrySet = true
-		}
+		// time.Time binds to MiniDateTimePicker — the realistic form-ROW
+		// widget (the full DateTimePicker's calendar + time rows + status
+		// label would dominate a form row). Round-trips are VALUES, not
+		// text; SetValue is programmatic-silent on the picker, so this case
+		// is echo-free even without the fgu.applying guard (kept anyway).
+		picker := NewMiniDateTimePickerWithValue(time.Time{}, nil)
 
 		var defaultVal time.Time
 		if strings.ToLower(defaultValStrg) == "now" || defaultValStrg == "" {
@@ -1294,111 +1310,64 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 		} else {
 			if v, err := time.Parse("02-Jan-2006 15:04:05 MST", defaultValStrg); err == nil {
 				defaultVal = v
+			} else if v, err := time.ParseInLocation("02-Jan-2006 15:04:05", defaultValStrg, time.Local); err == nil {
+				defaultVal = v
 			} else {
-				if v, err := time.ParseInLocation("02-Jan-2006 15:04:05", defaultValStrg, time.Local); err == nil {
-					defaultVal = v
-				}
+				logutil.Warn("formgen", "field %s: unparseable default %q for time field — picker starts empty/synced instead", fieldName, defaultValStrg)
 			}
 		}
-		if !defaultVal.IsZero() {
-			mEntry.SetPlaceHolder(defaultVal.Format("02-Jan-2006 15:04:05 MST"))
-		}
+		picker.SetValue(defaultVal)
 
-		var maxVal time.Time
-		if v, err := time.Parse("02-Jan-2006 15:04:05 MST", hiLimStr); err == nil {
-			maxVal = v
-		} else {
-			if v, err := time.ParseInLocation("02-Jan-2006 15:04:05", hiLimStr, time.Local); err == nil {
-				maxVal = v
+		if hiLimStr != "" {
+			if v, err := time.Parse("02-Jan-2006 15:04:05 MST", hiLimStr); err == nil {
+				picker.SetMaxTime(v)
+			} else if v, err := time.ParseInLocation("02-Jan-2006 15:04:05", hiLimStr, time.Local); err == nil {
+				picker.SetMaxTime(v)
+			} else {
+				logutil.Warn("formgen", "field %s: unparseable max %q — bound not enforced", fieldName, hiLimStr)
 			}
 		}
-
-		var minVal time.Time
-		if v, err := time.Parse("02-Jan-2006 15:04:05 MST", loLimStr); err == nil {
-			minVal = v
-		} else {
-			if v, err := time.ParseInLocation("02-Jan-2006 15:04:05", loLimStr, time.Local); err == nil {
-				minVal = v
+		if loLimStr != "" {
+			if v, err := time.Parse("02-Jan-2006 15:04:05 MST", loLimStr); err == nil {
+				picker.SetMinTime(v)
+			} else if v, err := time.ParseInLocation("02-Jan-2006 15:04:05", loLimStr, time.Local); err == nil {
+				picker.SetMinTime(v)
+			} else {
+				logutil.Warn("formgen", "field %s: unparseable min %q — bound not enforced", fieldName, loLimStr)
 			}
 		}
-
-		textConverter := func(s string) (time.Time, error) {
-			if s == "" {
-				if requiredField {
-					return time.Time{}, fmt.Errorf("empty required field")
-				}
-				return defaultVal, nil
-			}
-
-			if v, err := time.Parse("02-Jan-2006 15:04:05 MST", s); err == nil {
-				if !maxVal.IsZero() {
-					if v.After(maxVal) {
-						return v, fmt.Errorf("out of range, max: %s", hiLimStr)
-					}
-				}
-				if !minVal.IsZero() {
-					if v.Before(minVal) {
-						return v, fmt.Errorf("out of range, min: %s", loLimStr)
-					}
-				}
-				return v, nil
-			}
-			if v, err := time.ParseInLocation("02-Jan-2006 15:04:05", s, time.Local); err == nil {
-				if !maxVal.IsZero() {
-					if v.After(maxVal) {
-						return v, fmt.Errorf("out of range, max: %s", hiLimStr)
-					}
-				}
-				if !minVal.IsZero() {
-					if v.Before(minVal) {
-						return v, fmt.Errorf("out of range, min: %s", loLimStr)
-					}
-				}
-				return v, nil
-			}
-			return time.Time{}, fmt.Errorf("not a timestamp : %s", s)
-		}
-
-		mEntry.Validator = func(s string) error {
-			_, err := textConverter(s)
-			return err
-		}
+		picker.SetRequired(requiredField)
 
 		if onChangeCallbackFunc.IsValid() {
-			mEntry.OnChanged = func(s string) {
+			picker.SetOnChanged(func(v time.Time) {
 				if fgu.applying {
 					return
 				}
-				if v, err := textConverter(s); err == nil {
-					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
-				} else {
-					callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.ValueOf(err)})
-				}
-			}
+				// The picker commits only valid, in-range values — the
+				// onchange error argument is therefore always nil.
+				callOnChangeCallback(onChangeCallbackFunc, []reflect.Value{reflect.ValueOf(v), reflect.Zero(reflect.TypeOf((*error)(nil)).Elem())})
+			})
 		}
 
 		fieldSetterFunc = func() {
-			if v, err := textConverter(mEntry.Text); err == nil {
-				fieldValue.Set(reflect.ValueOf(v))
+			if err := picker.Validate(); err != nil {
+				return // an invalid picker leaves the field untouched (OverrideField contract)
 			}
+			fieldValue.Set(reflect.ValueOf(picker.Value()))
 		}
 		fieldClearerFunc = func() {
-			v := time.Time{}
-			fieldValue.Set(reflect.ValueOf(v))
-			mEntry.SetText("")
+			fieldValue.Set(reflect.Zero(fieldValue.Type()))
+			picker.SetValue(time.Time{})
 		}
 		entrySetterFunc = func() {
-			if v, ok := fieldValue.Interface().(time.Time); ok {
-				if !v.IsZero() {
-					mEntry.SetText(v.Format("02-Jan-2006 15:04:05 MST"))
-				} else {
-					mEntry.SetText("")
-				}
-			}
+			v, _ := fieldValue.Interface().(time.Time)
+			picker.SetValue(v)
 		}
-		entryDisabler = mEntry.Disable
-		entryEnabler = mEntry.Enable
-		entry = mEntry
+		entryDisabler = picker.Disable
+		entryEnabler = picker.Enable
+		// The picker is NOT fyne.Focusable — it is excluded from firstEntry
+		// (like the radio/check groups) so FocusOnFirstEntry skips the row.
+		entry = picker
 	case reflect.TypeOf(time.Duration(0)):
 		mEntry := widget.NewEntry()
 		if !state.firstEntrySet {
@@ -2053,9 +2022,10 @@ func (fgu *FormGenUtility) GetWidget(keepStructValues FormGenKeepValueOption) *w
 }
 
 // FocusOnFirstEntry sets the keyboard focus on the first entry field of the
-// form. Radio / check group widgets do not register as the first entry, so
-// the focus lands on the first plain field (entries, checks, checkboxes and
-// selects included); it is a no-op when the form has only groups or no
+// form. Radio / check group widgets and time.Time MiniDateTimePickers do not
+// register as the first entry (they are not fyne.Focusable), so the focus
+// lands on the first plain field (entries, checks, checkboxes and selects
+// included); it is a no-op when the form has only groups, time fields or no
 // fields at all. Useful right after showing a presentation so the user can
 // type without clicking.
 //
