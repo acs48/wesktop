@@ -433,12 +433,27 @@ goroutine, and live menu growth.
 
 #### DateTimePicker
 
-A date and time picker widget.
+Date + time selection composites: `DateTimePicker` (calendar popup over
+hour/minute/second entries + status label) and the compact
+`MiniDateTimePicker` (calendar popup + one `HH:MM:SS` entry that commits on
+Enter — the right choice for `widget.Form` rows, as used by FormGen).
+
+The `onChanged` callback fires on USER changes only — `SetValue` is a silent
+programmatic mirror. Edits commit only when the display yields a complete,
+valid datetime (empty fields keep the last value, never clamp to `00`);
+`SetMinTime`/`SetMaxTime` are enforced on every user commit (out-of-range
+attempts are rejected and the display snaps back). Both implement
+`fyne.Validatable`: with `SetRequired(true)` an empty picker, partial input
+or an out-of-range mirrored value disables the submit button of a hosting
+form/dialog.
 
 ```go
-picker := wesktop.NewDateTimePicker(func(t time.Time) {
-    fmt.Printf("Selected: %v\n", t)
+picker := wesktop.NewMiniDateTimePicker(func(t time.Time) {
+    fmt.Printf("Selected: %v\n", t) // user changes only
 })
+picker.SetMinTime(minT)
+picker.SetMaxTime(maxT)
+picker.SetRequired(true)
 ```
 
 #### ShadowedWidget
