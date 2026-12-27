@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"fyne.io/fyne/v2"
+
 	"github.com/acs48/wesktop/dataconnector"
 )
 

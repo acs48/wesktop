@@ -331,11 +331,8 @@ func callOnChangeCallback(cb reflect.Value, args []reflect.Value) {
 func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue reflect.Value, topValue reflect.Value, state *formFieldState) {
 	fieldName := field.Name
 
-	fieldSetterFunc := func() {}
-	fieldClearerFunc := func() {}
-	entrySetterFunc := func() {}
-	entryDisabler := func() {}
-	entryEnabler := func() {}
+	fieldSetterFunc, fieldClearerFunc, entrySetterFunc := func() {}, func() {}, func() {} //nolint:ineffassign,staticcheck // defensive no-ops: the map sinks below must never store nil
+	entryDisabler, entryEnabler := func() {}, func() {}                                   //nolint:ineffassign,staticcheck // see above
 
 	// Parse compact formgen tag
 	formGenTag, ok := field.Tag.Lookup("formgen")
@@ -2263,7 +2260,7 @@ func ParseDurationExtended(s string) (time.Duration, error) {
 		var err error
 
 		// The next character must be [0-9.]
-		if !(s[0] == '.' || '0' <= s[0] && s[0] <= '9') {
+		if s[0] != '.' && (s[0] < '0' || s[0] > '9') {
 			return 0, fmt.Errorf("time: invalid duration: %s", orig)
 		}
 		// Consume [0-9]*

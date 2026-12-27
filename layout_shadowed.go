@@ -84,7 +84,7 @@ type ShadowedWidget struct {
 // the layout renders the content on top at the origin with the shadow peeking
 // out to the bottom-right).
 func NewShadowedWidget(obj fyne.CanvasObject) *ShadowedWidget {
-	background := canvas.NewRectangle(theme.ShadowColor())
+	background := canvas.NewRectangle(theme.Color(theme.ColorNameShadow))
 	rv := &ShadowedWidget{
 		mCanvasObj:  obj,
 		mBackground: background,
@@ -110,8 +110,8 @@ func (t *ShadowedWidget) MinSize() fyne.Size {
 // Refresh repaints the shadow rectangle (theme shadow fill, foreground stroke)
 // and the content object.
 func (t *ShadowedWidget) Refresh() {
-	t.mBackground.FillColor = theme.ShadowColor()
-	t.mBackground.StrokeColor = theme.ForegroundColor()
+	t.mBackground.FillColor = theme.Color(theme.ColorNameShadow)
+	t.mBackground.StrokeColor = theme.Color(theme.ColorNameForeground)
 
 	t.mBackground.Refresh()
 	t.mCanvasObj.Refresh()

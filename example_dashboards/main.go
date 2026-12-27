@@ -4,14 +4,13 @@
 // Project: https://github.com/acs48/wesktop
 // Licensed under the MIT License; see the LICENSE file for details.
 
-package main
-
 // example_dashboards demonstrates dashboard widgets: BarGraph, Tachometer,
 // CircularProgress, DonutChart, RadarChart, BulletGraph, SparkLine, GanttChart,
 // RangeRadar, and LinearRange.
 // Each widget is shown in a clean horizontal layout with a "Animate" button
 // to trigger smooth value changes.
 // Run with: go run main.go
+package main
 
 import (
 	"image/color"
@@ -30,8 +29,6 @@ import (
 )
 
 func main() {
-	rand.Seed(time.Now().UnixNano())
-
 	myApp := app.New()
 	myWindow := myApp.NewWindow("Dashboard Widgets Demo")
 	myWindow.Resize(fyne.NewSize(1200, 750))

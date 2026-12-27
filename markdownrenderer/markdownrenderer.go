@@ -4,6 +4,8 @@
 // Project: https://github.com/acs48/wesktop
 // Licensed under the MIT License; see the LICENSE file for details.
 
+// Package markdownrenderer renders Markdown (CommonMark plus GFM extensions,
+// parsed with goldmark) into Fyne widget trees.
 package markdownrenderer
 
 import (
@@ -14,6 +16,7 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
 	"github.com/acs48/wesktop"
 
 	"github.com/yuin/goldmark"
@@ -175,7 +178,7 @@ func findCodeBlockRanges(doc gast.Node, source []byte) []codeBlockRange {
 
 			var lang string
 			if codeBlock.Info != nil {
-				lang = string(codeBlock.Info.Text(source))
+				lang = string(codeBlock.Info.Value(source))
 			}
 			ranges = append(ranges, codeBlockRange{
 				startLine: startLine,

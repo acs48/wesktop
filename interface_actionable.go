@@ -8,6 +8,7 @@ package wesktop
 
 import (
 	"fyne.io/fyne/v2"
+
 	"github.com/acs48/wesktop/dataconnector"
 )
 

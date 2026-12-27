@@ -8,7 +8,7 @@
 
 package wesktop
 
-// isClipboardAvailable always returns true on desktop platforms
+// IsClipboardAvailable always returns true on desktop platforms
 // where clipboard access is always available.
 func IsClipboardAvailable() bool {
 	return true

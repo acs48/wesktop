@@ -27,6 +27,7 @@ import (
 // GanttTimeGranularity controls the time unit used for grid lines and labels.
 type GanttTimeGranularity int
 
+// GanttTimeGranularity values.
 const (
 	GanttGranularityAuto    GanttTimeGranularity = iota // Auto-detect from data range
 	GanttGranularityMinutes                             // Minute-level (for short procedures)

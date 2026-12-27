@@ -19,6 +19,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/acs48/logutil"
+
 	"github.com/acs48/wesktop/dataconnector"
 )
 
@@ -598,7 +599,7 @@ func (t *FlexButton) MouseIn(*desktop.MouseEvent) {
 		if description == "" {
 			description = t.mTextString
 		}
-		t.ToolTipper.Set(description)
+		_ = t.ToolTipper.Set(description)
 	}
 }
 
@@ -637,7 +638,7 @@ func (t *FlexButton) MouseOut() {
 	}
 
 	if t.ToolTipper != nil {
-		t.ToolTipper.Set("")
+		_ = t.ToolTipper.Set("")
 	}
 }
 

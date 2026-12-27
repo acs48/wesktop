@@ -4,6 +4,11 @@
 // Project: https://github.com/acs48/wesktop
 // Licensed under the MIT License; see the LICENSE file for details.
 
+// Package dataconnector implements the publisher/listener data model that
+// drives wesktop's data-bound widgets: a DataPublisher notifies its
+// registered DataListeners whenever its data changed, each listener re-reads
+// through NewDataReader, and a mark-then-sweep pass drops listeners that
+// report themselves dead (returning false) or called StopListening.
 package dataconnector
 
 import (

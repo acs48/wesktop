@@ -4,8 +4,6 @@
 // Project: https://github.com/acs48/wesktop
 // Licensed under the MIT License; see the LICENSE file for details.
 
-package main
-
 // example_widgets demonstrates the custom widgets provided by wesktop,
 // one widget per tab, organized in left-side tabs (same pattern as
 // example_layouts). SizableLabel is the first tab so its sizing and
@@ -13,6 +11,7 @@ package main
 // Theming, is cross-cutting: a light/dark selector to watch which widgets
 // follow the Fyne theme live versus capture it at construction.
 // Run with: go run . (or fyne serve for WASM)
+package main
 
 import (
 	"fmt"
@@ -28,6 +27,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/acs48/logutil"
+
 	"github.com/acs48/wesktop"
 )
 
@@ -394,10 +394,10 @@ func themingTab(w fyne.Window) fyne.CanvasObject {
 	rg := widget.NewRadioGroup([]string{"Light", "Dark"}, func(sel string) {
 		switch sel {
 		case "Dark":
-			fyne.CurrentApp().Settings().SetTheme(theme.DarkTheme())
+			fyne.CurrentApp().Settings().SetTheme(theme.DarkTheme()) //nolint:staticcheck // demo swaps whole themes; SetVariant would not replace custom-theme captures
 			logutil.Info("main", "theme switched to Dark")
 		case "Light":
-			fyne.CurrentApp().Settings().SetTheme(theme.LightTheme())
+			fyne.CurrentApp().Settings().SetTheme(theme.LightTheme()) //nolint:staticcheck // demo swaps whole themes; SetVariant would not replace custom-theme captures
 			logutil.Info("main", "theme switched to Light")
 		}
 	})

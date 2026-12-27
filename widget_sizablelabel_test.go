@@ -542,7 +542,7 @@ func TestSizableLabelDefaultStaysCapturedOnThemeChange(t *testing.T) {
 	lbl := NewSizableLabel("captured", 20, false, false, fg, bg, false, fyne.TextStyle{}, c)
 	w.SetContent(lbl)
 
-	a.Settings().SetTheme(theme.DarkTheme())
+	a.Settings().SetTheme(theme.DarkTheme()) //nolint:staticcheck // test deliberately forces a comparable classic-variant theme
 	lbl.Refresh()
 
 	if lbl.mTextColor != fg || lbl.mBackgroundColor != bg {
@@ -555,7 +555,7 @@ func TestSizableLabelDefaultStaysCapturedOnThemeChange(t *testing.T) {
 
 func TestSizableLabelThemeOrientedFollowsAndRefits(t *testing.T) {
 	a, w, c := slThemeTest(t)
-	a.Settings().SetTheme(theme.LightTheme())
+	a.Settings().SetTheme(theme.LightTheme()) //nolint:staticcheck // test deliberately forces a comparable classic-variant theme
 	lbl := NewSizableLabel("oriented refit 0123", 30, false, false,
 		color.NRGBA{R: 200, G: 0, B: 0, A: 255},
 		color.NRGBA{R: 0, G: 0, B: 200, A: 255}, false, fyne.TextStyle{}, c)
@@ -574,7 +574,7 @@ func TestSizableLabelThemeOrientedFollowsAndRefits(t *testing.T) {
 		t.Error("paint state not synced to the live foreground")
 	}
 
-	a.Settings().SetTheme(theme.DarkTheme())
+	a.Settings().SetTheme(theme.DarkTheme()) //nolint:staticcheck // test deliberately forces a comparable classic-variant theme
 	lbl.Refresh()
 	if lbl.mTextColor != slThemeColor(theme.ColorNameForeground) ||
 		lbl.mBackgroundColor != slThemeColor(theme.ColorNameBackground) {
@@ -589,7 +589,7 @@ func TestSizableLabelThemeOrientedFollowsAndRefits(t *testing.T) {
 
 	lbl.SetThemeOriented(false)
 	capturedFG := lbl.mTextColor
-	a.Settings().SetTheme(theme.LightTheme())
+	a.Settings().SetTheme(theme.LightTheme()) //nolint:staticcheck // test deliberately forces a comparable classic-variant theme
 	lbl.Refresh()
 	if lbl.mTextColor != capturedFG {
 		t.Error("toggle-off must freeze the applied colors, not resume capture-or-re-read")
@@ -602,7 +602,7 @@ func TestSizableLabelThemeOrientedKeepsTransparentBackground(t *testing.T) {
 	w.SetContent(lbl)
 	lbl.SetThemeOriented(true)
 
-	a.Settings().SetTheme(theme.DarkTheme())
+	a.Settings().SetTheme(theme.DarkTheme()) //nolint:staticcheck // test deliberately forces a comparable classic-variant theme
 	lbl.Refresh()
 
 	if lbl.mBackgroundColor != color.Transparent || lbl.mBackground.Visible() {
@@ -697,7 +697,7 @@ func TestSizableLabelTruncationMemoInvalidatedByTheme(t *testing.T) {
 		t.Fatal("setup: layout must populate the memo with the current theme")
 	}
 
-	a.Settings().SetTheme(theme.LightTheme())
+	a.Settings().SetTheme(theme.LightTheme()) //nolint:staticcheck // test deliberately forces a comparable classic-variant theme
 	t.Cleanup(func() { a.Settings().SetTheme(origTheme) })
 	if theme.Current() == origTheme {
 		t.Fatal("setup: SetTheme did not change theme.Current()")

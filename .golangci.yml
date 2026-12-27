@@ -1,0 +1,33 @@
+# wesktop lint config — golangci-lint v2 schema (run: golangci-lint run ./...).
+# CI pins golangci-lint v2.16.0 (see .github/workflows/ci.yml); keep the two in step.
+# Policy: doc gaps must fail visibly, but the config NEVER forces renames or
+# breaking changes (exported API is frozen through P0–P2): only comment-level
+# revive rules are enabled, and no naming linter (revive var-naming stays off).
+# Note: golangci-lint v2 merged the old `gosimple` checks into `staticcheck`.
+
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - revive
+    - staticcheck
+  settings:
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+  exclusions:
+    generated: lax
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/acs48/wesktop

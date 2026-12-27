@@ -704,10 +704,10 @@ func (g *BarGraph) Tapped(e *fyne.PointEvent) {
 	g.barClickAt(e.Position)
 }
 
-// Deprecated: Fyne v2 never dispatches MouseClicked — desktop.Mouseable is
-// MouseDown/MouseUp and clicks arrive via fyne.Tappable (see Tapped, which
-// fires OnBarClick). Kept only for source compatibility; delegates to the
-// same handler.
+// MouseClicked delegates to the Tapped handler. Deprecated: Fyne v2 never
+// dispatches MouseClicked — desktop.Mouseable is MouseDown/MouseUp and clicks
+// arrive via fyne.Tappable (see Tapped, which fires OnBarClick). Kept only for
+// source compatibility.
 func (g *BarGraph) MouseClicked(e *desktop.MouseEvent) {
 	g.barClickAt(e.Position)
 }

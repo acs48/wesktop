@@ -41,6 +41,7 @@ type BulletMarker struct {
 // BulletStyle defines the visual style of a marker.
 type BulletStyle int
 
+// BulletStyle values.
 const (
 	BulletStyleLine    BulletStyle = iota // Solid vertical line
 	BulletStyleBar                        // Horizontal bar/block

@@ -4,14 +4,13 @@
 // Project: https://github.com/acs48/wesktop
 // Licensed under the MIT License; see the LICENSE file for details.
 
-package main
-
 // example_layouts demonstrates every custom layout provided by wesktop,
 // one demo box per layout, organized in left-side tabs.
 // Give-up layouts are demoed with a size slider so elements are visibly
 // sacrificed and shown back. No scroll containers anywhere: a scroll would
 // give children their desired size and prevent give-up from ever triggering.
 // Run with: go run . (or fyne serve for WASM)
+package main
 
 import (
 	"fmt"
@@ -27,6 +26,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/acs48/logutil"
+
 	"github.com/acs48/wesktop"
 )
 

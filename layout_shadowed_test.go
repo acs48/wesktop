@@ -22,7 +22,7 @@ import (
 
 func TestP15ShadowedLayoutMinSize(t *testing.T) {
 	d := &ShadowedLayout{}
-	shadow := canvas.NewRectangle(theme.ShadowColor())
+	shadow := canvas.NewRectangle(theme.Color(theme.ColorNameShadow))
 	content := &fixedMinObject{Rectangle: canvas.NewRectangle(color.NRGBA{G: 1}), min: fyne.NewSize(40, 20)}
 
 	if got := d.MinSize([]fyne.CanvasObject{shadow, content}); got != (fyne.NewSize(40+theme.Padding(), 20+theme.Padding())) {
@@ -36,7 +36,7 @@ func TestP15ShadowedLayoutMinSize(t *testing.T) {
 func TestP15ShadowedLayoutGeometry(t *testing.T) {
 	d := &ShadowedLayout{}
 	p := theme.Padding()
-	shadow := canvas.NewRectangle(theme.ShadowColor())
+	shadow := canvas.NewRectangle(theme.Color(theme.ColorNameShadow))
 	content := canvas.NewRectangle(color.NRGBA{G: 1})
 
 	d.Layout([]fyne.CanvasObject{shadow, content}, fyne.NewSize(100, 60))
@@ -52,7 +52,7 @@ func TestP15ShadowedLayoutGeometry(t *testing.T) {
 
 func TestP15ShadowedLayoutTinyContainerClampsZero(t *testing.T) {
 	d := &ShadowedLayout{}
-	shadow := canvas.NewRectangle(theme.ShadowColor())
+	shadow := canvas.NewRectangle(theme.Color(theme.ColorNameShadow))
 	content := canvas.NewRectangle(color.NRGBA{G: 1})
 
 	d.Layout([]fyne.CanvasObject{shadow, content}, fyne.NewSize(1, 1))
@@ -107,10 +107,10 @@ func TestP15ShadowedWidgetRefreshAppliesThemeColors(t *testing.T) {
 
 	w.Refresh()
 
-	if !reflect.DeepEqual(w.mBackground.FillColor, theme.ShadowColor()) {
-		t.Errorf("shadow FillColor = %v, want theme.ShadowColor()", w.mBackground.FillColor)
+	if !reflect.DeepEqual(w.mBackground.FillColor, theme.Color(theme.ColorNameShadow)) {
+		t.Errorf("shadow FillColor = %v, want theme.Color(theme.ColorNameShadow)", w.mBackground.FillColor)
 	}
-	if !reflect.DeepEqual(w.mBackground.StrokeColor, theme.ForegroundColor()) {
-		t.Errorf("shadow StrokeColor = %v, want theme.ForegroundColor()", w.mBackground.StrokeColor)
+	if !reflect.DeepEqual(w.mBackground.StrokeColor, theme.Color(theme.ColorNameForeground)) {
+		t.Errorf("shadow StrokeColor = %v, want theme.Color(theme.ColorNameForeground)", w.mBackground.StrokeColor)
 	}
 }

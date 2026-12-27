@@ -7,14 +7,23 @@
 package wesktop
 
 import (
-	"fyne.io/fyne/v2"
 	"image/color"
+
+	"fyne.io/fyne/v2"
 )
 
+// DarkTheme returns a theme that ignores the user variant preference and
+// always resolves colors through the dark variant, delegating all other theme
+// aspects to fallback. This is the wesktop replacement for the deprecated
+// fyne theme.DarkTheme().
 func DarkTheme(fallback fyne.Theme) fyne.Theme {
 	return &forcedVariant{Theme: fallback, variant: 0} // avoid import loops
 }
 
+// LightTheme returns a theme that ignores the user variant preference and
+// always resolves colors through the light variant, delegating all other
+// theme aspects to fallback. This is the wesktop replacement for the
+// deprecated fyne theme.LightTheme().
 func LightTheme(fallback fyne.Theme) fyne.Theme {
 	return &forcedVariant{Theme: fallback, variant: 1} // avoid import loops
 }

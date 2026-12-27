@@ -34,10 +34,15 @@ func SaveImageToFileWithTheme(obj fyne.CanvasObject, size fyne.Size, parent fyne
 		if writer == nil {
 			return // user cancelled
 		}
-		defer writer.Close()
-		if _, werr := writer.Write(data); werr != nil {
-			dialog.ShowError(fmt.Errorf("write failed: %w", werr), parent)
-		}
+		defer func() {
+			if cerr := writer.Close(); werr == nil {
+				werr = cerr
+			}
+			if werr != nil {
+				dialog.ShowError(fmt.Errorf("save failed: %w", werr), parent)
+			}
+		}()
+		_, werr = writer.Write(data)
 	}, parent)
 }
 
@@ -45,5 +50,5 @@ func SaveImageToFileWithTheme(obj fyne.CanvasObject, size fyne.Size, parent fyne
 // a native save dialog. It is a convenience wrapper around
 // SaveImageToFileWithTheme. Use the WithTheme variant to choose the theme.
 func SaveImageToFile(obj fyne.CanvasObject, size fyne.Size, parent fyne.Window) {
-	SaveImageToFileWithTheme(obj, size, parent, theme.DarkTheme())
+	SaveImageToFileWithTheme(obj, size, parent, theme.DarkTheme()) //nolint:staticcheck // API contract pins classic-dark rendering; fyne's replacement is a caller-supplied theme
 }

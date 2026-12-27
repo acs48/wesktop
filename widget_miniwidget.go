@@ -17,6 +17,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/acs48/logutil"
+
 	"github.com/acs48/wesktop/dataconnector"
 )
 
@@ -816,6 +817,8 @@ func (t *MiniWidget) Minimize(minimized bool) {
 	t.Refresh()
 }
 
+// IsMinimized reports the current minimized state. Same UI-goroutine
+// contract as Minimize.
 func (t *MiniWidget) IsMinimized() bool {
 	return t.minimized
 }

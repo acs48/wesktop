@@ -13,6 +13,7 @@ a native executable and the browser with almost no code changes. It started as
 a personal project — used on few personal projects so far — and is published
 here for anyone to use.
 
+[![CI](https://github.com/acs48/wesktop/actions/workflows/ci.yml/badge.svg)](https://github.com/acs48/wesktop/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/acs48/wesktop.svg)](https://pkg.go.dev/github.com/acs48/wesktop)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -79,6 +80,21 @@ import "github.com/acs48/wesktop"
 
 - Go 1.25 or later
 - [Fyne v2](https://fyne.io/)
+
+### Building & Testing
+
+Everything runs from a plain Go install — the test suite uses the Fyne test
+driver and needs no display:
+
+```bash
+go build ./...
+go test -race -cover ./...
+```
+
+The examples are self-contained: `go run ./example_widgets` (or `fyne serve`
+from inside an example folder for WASM). CI runs the same commands plus
+`GOOS=js GOARCH=wasm go build ./...`, `go vet` and `golangci-lint` on
+Linux, macOS and Windows.
 
 ---
 

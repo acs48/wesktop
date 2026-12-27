@@ -25,6 +25,7 @@ import (
 // SparkLineMode defines how the sparkline is rendered.
 type SparkLineMode int
 
+// SparkLineMode values.
 const (
 	SparkLineModeLine       SparkLineMode = iota // Line chart with points
 	SparkLineModeArea                            // Area chart with gradient fill

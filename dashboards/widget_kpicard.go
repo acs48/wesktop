@@ -26,6 +26,7 @@ import (
 // KPITrend indicates the direction of change for the delta.
 type KPITrend int
 
+// KPITrend values.
 const (
 	KPITrendUp      KPITrend = iota // ↑ positive or neutral increase
 	KPITrendDown                    // ↓ negative or neutral decrease
@@ -95,6 +96,7 @@ type KPICard struct {
 // DeltaType indicates how the delta is displayed.
 type DeltaType int
 
+// DeltaType values.
 const (
 	DeltaTypeAbsolute DeltaType = iota
 	DeltaTypePercentage

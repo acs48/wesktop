@@ -382,7 +382,6 @@ func (r *linearRangeRenderer) positionTextObjects(size fyne.Size) {
 		if axRange == 0 {
 			axRange = 1
 			axMin = axis.BandMin - 0.5
-			axMax = axis.BandMax + 0.5
 		}
 
 		// Value to Y position helper
@@ -731,10 +730,10 @@ func (l *LinearRange) Tapped(e *fyne.PointEvent) {
 	l.statusClickAt(e.Position)
 }
 
-// Deprecated: Fyne v2 never dispatches MouseClicked — desktop.Mouseable is
-// MouseDown/MouseUp and clicks arrive via fyne.Tappable (see Tapped, which
-// fires OnStatusClick). Kept only for source compatibility; delegates to the
-// same handler.
+// MouseClicked delegates to the Tapped handler. Deprecated: Fyne v2 never
+// dispatches MouseClicked — desktop.Mouseable is MouseDown/MouseUp and clicks
+// arrive via fyne.Tappable (see Tapped, which fires OnStatusClick). Kept only
+// for source compatibility.
 func (l *LinearRange) MouseClicked(e *desktop.MouseEvent) {
 	l.statusClickAt(e.Position)
 }

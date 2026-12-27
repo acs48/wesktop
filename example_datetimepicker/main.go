@@ -4,6 +4,10 @@
 // Project: https://github.com/acs48/wesktop
 // Licensed under the MIT License; see the LICENSE file for details.
 
+// example_datetimepicker demonstrates the wesktop DateTimePicker and
+// MiniDateTimePicker widgets: change callbacks, SetValue and reading the
+// current Value().
+// Run with: go run .
 package main
 
 import (

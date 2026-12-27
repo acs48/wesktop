@@ -141,25 +141,25 @@ func (m *MainWindow) AddLeftTab(name string, icon fyne.Resource, leftMiniWidgets
 
 // SetStatus updates the status string
 func (m *MainWindow) SetStatus(text string) {
-	m.StatusString.Set(text)
+	_ = m.StatusString.Set(text)
 }
 
 // SetMessage updates the message string
 func (m *MainWindow) SetMessage(text string) {
-	m.MessageString.Set(text)
+	_ = m.MessageString.Set(text)
 }
 
 // SetProgress updates the progress fraction
 func (m *MainWindow) SetProgress(frac float64) {
-	m.ProgressFrac.Set(frac)
+	_ = m.ProgressFrac.Set(frac)
 }
 
-// ShowAndRun shows the window and runs the application
 // FixedWidthLayout is a custom layout that constrains width while allowing height to expand
 type FixedWidthLayout struct {
 	width float32
 }
 
+// MinSize returns the fixed width and the tallest child's minimum height.
 func (f *FixedWidthLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	if len(objects) == 0 {
 		return fyne.NewSize(0, 0)
@@ -174,6 +174,8 @@ func (f *FixedWidthLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	return fyne.NewSize(f.width, maxHeight)
 }
 
+// Layout gives every child the fixed width (height capped at the container)
+// and stacks them at the container origin.
 func (f *FixedWidthLayout) Layout(objects []fyne.CanvasObject, containerSize fyne.Size) {
 	for _, o := range objects {
 		size := o.MinSize()
@@ -186,10 +188,12 @@ func (f *FixedWidthLayout) Layout(objects []fyne.CanvasObject, containerSize fyn
 	}
 }
 
+// ShowAndRun shows the window and runs the application
 func (m *MainWindow) ShowAndRun() {
 	m.Window.ShowAndRun()
 }
 
+// DataChanged refreshes the bottom status bar after a bound data change.
 func (m *MainWindow) DataChanged() {
 	m.botBar.Refresh()
 }

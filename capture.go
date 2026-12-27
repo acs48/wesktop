@@ -37,7 +37,7 @@ func CaptureToImageWithTheme(obj fyne.CanvasObject, size fyne.Size, t fyne.Theme
 // using the dark theme. It is a convenience wrapper around
 // CaptureToImageWithTheme. Use the WithTheme variant to choose the theme.
 func CaptureToImage(obj fyne.CanvasObject, size fyne.Size) image.Image {
-	return CaptureToImageWithTheme(obj, size, theme.DarkTheme())
+	return CaptureToImageWithTheme(obj, size, theme.DarkTheme()) //nolint:staticcheck // API contract pins classic-dark rendering; fyne's replacement is a caller-supplied theme
 }
 
 // CaptureToPNGWithTheme renders the object off-screen with the given theme and
@@ -55,5 +55,5 @@ func CaptureToPNGWithTheme(obj fyne.CanvasObject, size fyne.Size, t fyne.Theme) 
 // the PNG-encoded bytes. It is a convenience wrapper around
 // CaptureToPNGWithTheme.
 func CaptureToPNG(obj fyne.CanvasObject, size fyne.Size) ([]byte, error) {
-	return CaptureToPNGWithTheme(obj, size, theme.DarkTheme())
+	return CaptureToPNGWithTheme(obj, size, theme.DarkTheme()) //nolint:staticcheck // API contract pins classic-dark rendering; fyne's replacement is a caller-supplied theme
 }
