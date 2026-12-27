@@ -71,6 +71,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      # golangci-lint typechecks the cgo GL chain (go-gl) on Linux.
+      - name: Install GL/X11 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev xorg-dev
       # Pinned to match .golangci.yml (v2 schema). The action runs
       # `golangci-lint run`, which also enforces the configured formatters.
       - uses: golangci/golangci-lint-action@v9
