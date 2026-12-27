@@ -4,18 +4,44 @@
 // Project: https://github.com/acs48/wesktop
 // Licensed under the MIT License; see the LICENSE file for details.
 
+// example_formgen is the interactive test bench for the 2026-12-27
+// FormGenUtility revision. Every card below exercises one of the fixed
+// behaviors (FG1..FG10 in the repo backlog); the "What to check" card lists
+// the expected observations. onchange activity appears in the event log,
+// library warnings in the console (stdout).
 package main
 
 import (
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
+	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/widget"
+
+	"github.com/acs48/logutil"
+
 	"github.com/acs48/wesktop"
 )
 
-// LogLevel is a custom int-based type for dropdown selection
+// emit appends a line to the event log; wired in main().
+var emit func(string)
+
+func logf(format string, args ...any) {
+	if emit != nil {
+		emit(fmt.Sprintf(format, args...))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// demo data — one struct exercising every revised path + a second struct
+// ---------------------------------------------------------------------------
+
+// LogLevel is a named int type: rendered as a dropdown by the options tag.
 type LogLevel int
 
 const (
@@ -25,100 +51,274 @@ const (
 	LogLevelError
 )
 
-// ServerConfig demonstrates the new compact formgen tag syntax
-type ServerConfig struct {
-	// String fields with various options
-	BaseURL string `formgen:"desc=[Base URL];default=[http://example.com:8080];isrequired"`
-	APIKey  string `formgen:"desc=[API Key];password;isrequired"`
-	Notes   string `formgen:"desc=[Notes];default=[It's working, tested with a=1,b=2]"`
-
-	// Integer fields with validation
-	Port    int `formgen:"desc=[Port];default=[8080];min=[1];max=[65535];onchange=[OnPortChange]"`
-	MaxConn int `formgen:"desc=[Max Connections];default=[100];min=[1];max=[1000]"`
-
-	// Float fields
-	TimeoutSec float64 `formgen:"desc=[Timeout (seconds)];default=[30.5];min=[0.1];max=[300]"`
-	Threshold  float32 `formgen:"desc=[Threshold];default=[0.75];min=[0];max=[1]"`
-
-	// Boolean as checkbox
-	DisableLog  bool `formgen:"desc=[Logging];label=[disable];radio"`
-	EnableLog   bool `formgen:"desc=[Logging];label=[enable];radio"`
-	EnableCache bool `formgen:"desc=[Cache];label=[enable]"`
-
-	// Time fields
-	StartTime   time.Time     `formgen:"desc=[Start Time];default=[now]"`
-	MaxDuration time.Duration `formgen:"desc=[Max Duration];default=[1h30m]"`
-
-	// String slice (multi-line)
-	AllowedHosts []string `formgen:"desc=[Allowed Hosts (one per line)];default=[example.com|||api.example.org|||localhost]"`
-
-	// Custom int-based type for dropdown
-	LogLevel LogLevel `formgen:"desc=[Log Level];options=[Debug|||Info|||Warn|||Error]"`
-
-	// Radio group example
-	DayOfWeek int `formgen:"desc=[Day];radio=[Schedule];default=[1]"`
+// BasePrefs is EMBEDDED in ServerConfig. The type must be exported:
+// promoted fields of an unexported embedded type are read-only through
+// reflect and the whole embed is skipped (see "Bad inputs" card).
+type BasePrefs struct {
+	Owner   string        `formgen:"desc=[Owner (from embedded)];tab=[General]"`
+	Name    string        `formgen:"desc=[SHADOWED base Name — must NOT appear anywhere]"`
+	Timeout time.Duration `formgen:"desc=[Timeout (from embedded)];default=[1h30m];tab=[Timing]"`
 }
 
-// Callback function for onchange handler
-func (s *ServerConfig) OnPortChange(port int, err error) {
-	if err == nil {
-		fmt.Printf("Port changed to: %d\n", port)
-	} else {
-		fmt.Printf("Port change error: %v\n", err)
+// ServerConfig covers the supported types and the revised behaviors.
+type ServerConfig struct {
+	BasePrefs
+	Name      string    `formgen:"desc=[Name];default=[wesktop-app];isrequired;onchange=[OnName]"` // shadows BasePrefs.Name (FG3)
+	APIKey    string    `formgen:"desc=[API Key];password"`
+	Verbose   bool      `formgen:"desc=[Verbose logging];onchange=[OnVerbose]"`
+	OptTri    *bool     `formgen:"desc=[Opt. tri-state];default=[true];onchange=[OnTri]"` // FG4 + typed *bool cb
+	rawLevel  LogLevel  // unexported: never rendered — proof untagged/unexported fields are skipped
+	Level     LogLevel  `formgen:"desc=[Log level];options=[Debug|||Info|||Warn|||Error];default=[1];onchange=[OnLevel]"` // FG5a
+	StartTime time.Time `formgen:"desc=[Start time];default=[now];tab=[Timing]"`
+
+	Port      int      `formgen:"desc=[Port];default=[8080];min=[1];max=[65535];onchange=[OnPort];tab=[Net]"`
+	PtrHost   *string  `formgen:"desc=[Host (ptr, starts nil)];size=[32];tab=[Net]"`
+	Hosts     []string `formgen:"desc=[Allowed hosts (one per line)];default=[localhost|||10.0.0.1];tab=[Net]"`
+	ModeFast  bool     `formgen:"desc=[Mode];label=[fast];radio;onchange=[OnModeFast];tab=[Net]"` // FG5b fanout
+	ModeSafe  bool     `formgen:"desc=[Mode];label=[safe];radio;onchange=[OnModeSafe];tab=[Net]"`
+	FeatCache bool     `formgen:"desc=[Features];label=[cache];check;onchange=[OnCache];tab=[Net]"` // FG5c fanout
+	FeatRetry bool     `formgen:"desc=[Features];label=[retry];check;onchange=[OnRetry];tab=[Net]"`
+}
+
+// Methods must be func(<field type>, error) — the validated contract.
+func (c *ServerConfig) OnName(v string, err error)  { logf("onchange OnName(%q, err=%v)", v, err) }
+func (c *ServerConfig) OnVerbose(v bool, err error) { logf("onchange OnVerbose(%v, err=%v)", v, err) }
+func (c *ServerConfig) OnTri(v *bool, err error)    { logf("onchange OnTri(%v, err=%v)", deref(v), err) }
+func (c *ServerConfig) OnLevel(v LogLevel, err error) {
+	logf("onchange OnLevel(%d [%T], err=%v) — named int, not the option string", v, v, err)
+}
+func (c *ServerConfig) OnPort(v int, err error)      { logf("onchange OnPort(%d, err=%v)", v, err) }
+func (c *ServerConfig) OnModeFast(v bool, err error) { logf("onchange OnModeFast(%v, err=%v)", v, err) }
+func (c *ServerConfig) OnModeSafe(v bool, err error) { logf("onchange OnModeSafe(%v, err=%v)", v, err) }
+func (c *ServerConfig) OnCache(v bool, err error)    { logf("onchange OnCache(%v, err=%v)", v, err) }
+func (c *ServerConfig) OnRetry(v bool, err error)    { logf("onchange OnRetry(%v, err=%v)", v, err) }
+
+// UIConfig is the SECOND struct in the same form (FG1: multi-struct,
+// deterministic tab-ordered accumulation).
+type UIConfig struct {
+	Theme    string  `formgen:"desc=[Theme];options=[Light|||Dark];tab=[General]"`
+	Sidebar  bool    `formgen:"desc=[Show sidebar];default=[true];tab=[General]"`
+	FontSize float32 `formgen:"desc=[Font size];default=[12.5];min=[8];max=[32];tab=[General]"`
+}
+
+func deref(b *bool) any {
+	if b == nil {
+		return "nil"
+	}
+	return *b
+}
+
+// --- bad-input harness (construction only; console shows the WARN lines) ----
+
+type badSigCfg struct {
+	Age int `formgen:"desc=[Age (onchange disabled, entry OK)];onchange=[OnChange]"`
+}
+
+// wrong first-argument type (string for an int field): rejected at
+// construction with a WARN, instead of silently skipping every edit.
+func (h *badSigCfg) OnChange(s string, err error) {}
+
+type innerPrefs struct {
+	secret string
+	Shown  string `formgen:"desc=[UNEXPORTED-EMBED field — must NOT render]"`
+}
+
+type unexpEmbedCfg struct {
+	innerPrefs
+	Own string `formgen:"desc=[Own (unexported embed: only this renders)]"`
+}
+
+// ---------------------------------------------------------------------------
+// UI
+// ---------------------------------------------------------------------------
+
+func newWrappedLabel(text string) *widget.Label {
+	l := widget.NewLabel(text)
+	l.Wrapping = fyne.TextWrapWord
+	return l
+}
+
+func newEventLog() (*widget.Label, func(string)) {
+	l := newWrappedLabel("No events yet — edit a field or press a card button.")
+	return l, func(msg string) {
+		lines := []string{time.Now().Format("15:04:05") + "  " + msg}
+		for _, s := range strings.Split(l.Text, "\n") {
+			if s != "" && len(lines) < 22 {
+				lines = append(lines, s)
+			}
+		}
+		l.SetText(strings.Join(lines, "\n"))
 	}
 }
 
 func main() {
-	myApp := app.New()
-	myWindow := myApp.NewWindow("FormGen Example")
+	// The logutil contract: ONLY main configures logging; the library emits
+	// source-tagged messages (here "formgen") through the global logger.
+	logutil.SetGlobalLogger(logutil.NewSimpleLogger(os.Stdout, logutil.DefaultFilter()))
+	logutil.Info("main", "wesktop FormGen test bench starting")
 
-	// Create config with some default values
-	config := ServerConfig{
-		BaseURL:     "http://example.com:8080",
-		Port:        8080,
-		APIKey:      "changeme",
-		EnableLog:   true,
-		EnableCache: false,
-		TimeoutSec:  30.0,
-		MaxConn:     100,
-		LogLevel:    LogLevelInfo,
-		DayOfWeek:   1,
-	}
+	a := app.New()
+	w := a.NewWindow("wesktop — FormGen test bench")
+	logLabel, ev := newEventLog()
+	emit = ev
 
-	// Create form dialog using the new compact tag syntax
-	fgu := wesktop.NewFormGenDialog(
-		[]any{&config},
-		"Server Configuration",
-		"Save",
-		"Cancel",
-		func(confirmed bool) {
-			if confirmed {
-				fmt.Println("=== Form Submitted ===")
-				fmt.Printf("BaseURL: %s\n", config.BaseURL)
-				fmt.Printf("Port: %d\n", config.Port)
-				fmt.Printf("APIKey: %s\n", config.APIKey)
-				fmt.Printf("EnableLog: %v\n", config.EnableLog)
-				fmt.Printf("EnableCache: %v\n", config.EnableCache)
-				fmt.Printf("TimeoutSec: %f\n", config.TimeoutSec)
-				fmt.Printf("MaxConn: %d\n", config.MaxConn)
-				fmt.Printf("LogLevel: %d\n", config.LogLevel)
-				fmt.Printf("DayOfWeek: %d\n", config.DayOfWeek)
-				fmt.Printf("StartTime: %v\n", config.StartTime)
-				fmt.Printf("MaxDuration: %v\n", config.MaxDuration)
-				fmt.Printf("AllowedHosts: %v\n", config.AllowedHosts)
-				fmt.Printf("Notes: %s\n", config.Notes)
+	cfg := &ServerConfig{}
+	cfg.Owner = "carlo"
+	cfg.Name = "base-name-from-embedded" // shadowed field: must NOT render or bind
+	ui := &UIConfig{Sidebar: true}
+
+	var onB bool
+	handlerA := func(b bool) { logf("OnSubmit handler A ran (confirmed=%v)", b) }
+	handlerB := func(b bool) { logf("OnSubmit handler B ran (confirmed=%v)", b) }
+
+	fgu := wesktop.NewFormGenDialog([]interface{}{cfg, ui},
+		"Server + UI config", "Confirm", "Discard", handlerA, w, fyne.NewSize(640, 640))
+
+	// --- left: intro card / embedded presentation -------------------------
+
+	checklist := newWrappedLabel(
+		"What to check (numbers = backlog FG items)\n\n" +
+			"FG1  Flat dialog: fields appear in tab-creation order (General, Timing,\n" +
+			"     Net) across BOTH structs, once each — stable across rebuilds.\n" +
+			"FG2  Scrollable dialog opens AT LEAST 640x640 (minSize is a minimum,\n" +
+			"     both axes — the old height clamp could not be exceeded).\n" +
+			"FG3  The 'SHADOWED base Name' field must not appear in any presentation;\n" +
+			"     editing 'Name' and confirming writes ServerConfig.Name, not the base.\n" +
+			"FG4  Tri-state: pick true/false, then press the sync button with the\n" +
+			"     struct set to nil — the select shows 'default'. ResetStruct CLEARS\n" +
+			"     the dropdown and tri-state (no stale selection).\n" +
+			"FG5  Dropdown logs a LogLevel value (named int), radio/check fan out to\n" +
+			"     BOTH members' callbacks with their own bool — every time, not just\n" +
+			"     the last member.\n" +
+			"FG6  The sync/reset buttons change entries WITHOUT any onchange lines;\n" +
+			"     typing/clicking in the form DOES log them.\n" +
+			"FG8  'Swap OnSubmit' then confirm in ANY presentation (form buttons too):\n" +
+			"     the CURRENT handler runs.\n" +
+			"FG9  'Build bad-input form' logs nothing except 2 items; the console shows\n" +
+			"     the WARN skip/disable lines (also watch the startup DEBUG summary).\n\n" +
+			"Presentations SHARE one set of widgets — show ONE at a time; close any\n" +
+			"dialog before pressing 'Embed'.")
+	infoCard := widget.NewCard("wesktop FormGen — revision test bench",
+		"struct↔UI tag binding, 2026-12-27 revision", checklist)
+	infoWrap := container.NewScroll(infoCard)
+
+	embedForm := fgu.GetWidget(wesktop.KeepStruct) // consumes the first-show flag
+	embedWrap := container.NewBorder(
+		widget.NewLabelWithStyle("Embedded via GetWidget(KeepStruct) — shared widgets with the dialogs",
+			fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+		nil, nil, nil, container.NewScroll(embedForm))
+	embedWrap.Hide()
+	left := container.NewStack(infoWrap, embedWrap)
+
+	// --- right: control cards ---------------------------------------------
+
+	embedded := false
+	presentCard := widget.NewCard("1. Presentations (one at a time — shared widgets)",
+		"FG1/FG2 order + min sizing; the embedded form shows the submit/cancel buttons too",
+		container.NewVBox(
+			container.NewHBox(
+				widget.NewButton("Flat dialog", func() {
+					fgu.GetDialog(wesktop.KeepStruct).Show()
+				}),
+				widget.NewButton("Scrollable", func() { fgu.ShowScrollableDialog(wesktop.KeepStruct) }),
+				widget.NewButton("Tabbed", func() { fgu.ShowTabbedScrollableDialog(wesktop.KeepStruct) }),
+			),
+			widget.NewButton("Embed / un-embed in this window", func() {
+				if embedded {
+					embedWrap.Hide()
+					infoWrap.Show()
+					canvas.Refresh(infoWrap)
+					logf("embedded view hidden")
+				} else {
+					infoWrap.Hide()
+					embedWrap.Show()
+					canvas.Refresh(embedWrap)
+					logf("form embedded — the shared entries update live from the dialogs too")
+				}
+				embedded = !embedded
+			}),
+		))
+
+	syncCard := widget.NewCard("2. Programmatic sync — expect NO onchange lines",
+		"FG6: struct→entry sync never echoes into user callbacks (construction/Reset/OverrideEntry)",
+		container.NewHBox(
+			widget.NewButton("Mutate struct + OverrideEntry", func() {
+				n := time.Now().Second() % 60
+				cfg.Name = fmt.Sprintf("mutated-%02d", n)
+				cfg.Port = 7000 + n
+				tr := true
+				cfg.OptTri = &tr
+				cfg.Level = LogLevelWarn
+				cfg.ModeFast, cfg.ModeSafe = false, true
+				host := "mutated.host"
+				cfg.PtrHost = &host
+				cfg.Hosts = []string{"alpha.host", "beta.host"}
+				for _, fn := range []string{"Name", "Port", "OptTri", "Level", "ModeFast", "ModeSafe", "PtrHost", "Hosts"} {
+					fgu.OverrideEntry(fn)
+				}
+				logf("mutated 8 fields + OverrideEntry — entries above changed; NO 'onchange' lines must appear")
+			}),
+			widget.NewButton("Nil the tri-state + sync (expect 'default')", func() {
+				cfg.OptTri = nil
+				fgu.OverrideEntry("OptTri")
+				logf("OptTri set to nil in the struct — the select must now read 'default' (FG4)")
+			}),
+			widget.NewButton("Reset (ResetStruct)", func() {
+				fgu.GetWidget(wesktop.ResetStruct)
+				logf("ResetStruct: fields cleared, dropdown + tri-state must CLEAR, no onchange lines")
+			}),
+		))
+
+	onchangeCard := widget.NewCard("3. User interaction — onchange MUST log (with the FIELD type)",
+		"FG5: typed dropdown args + per-member group fanout; P0-3 signature contract",
+		newWrappedLabel(
+			"Type in Name/Port, toggle Verbose/radio/checks, pick a Log level\n"+
+				"or the tri-state select: each fires a line in the event log.\n\n"+
+				"Radio 'Mode' and check 'Features' fire BOTH member callbacks\n"+
+				"(the one selected true and the one now false)."))
+
+	submitCard := widget.NewCard("4. OnSubmit swap (FG8)",
+		"confirm in ANY presentation — flat dialog, tabbed Ok, embedded form buttons",
+		widget.NewButton("Swap handler A ⇄ B", func() {
+			onB = !onB
+			if onB {
+				fgu.OnSubmit = handlerB
+				logf("OnSubmit → handler B — confirm in any presentation to see it run")
 			} else {
-				fmt.Println("Form cancelled")
+				fgu.OnSubmit = handlerA
+				logf("OnSubmit → handler A")
 			}
-		},
-		myWindow,
-		fyne.NewSize(500, 400),
-	)
+		}))
 
-	// Show the scrollable dialog (title, confirm, dismiss are now taken from constructor)
-	fgu.ShowScrollableDialog(wesktop.KeepStruct)
+	badCard := widget.NewCard("5. Bad inputs (FG9) — check the console",
+		"nil / int / nil-pointer / by-value struct / wrong-arg onchange / unexported embed",
+		container.NewHBox(
+			widget.NewButton("Build bad-input form", func() {
+				bad := wesktop.NewFormGenDialog([]interface{}{
+					nil,
+					42,
+					(*ServerConfig)(nil),
+					ServerConfig{},
+					&badSigCfg{Age: 7},
+					&unexpEmbedCfg{Own: "x"},
+				}, "Bad-input form", "OK", "Cancel", nil, w, fyne.NewSize(200, 100))
+				bad.GetDialog(wesktop.KeepStruct).Show()
+				logf("bad-input form shown: it must contain ONLY 'Age' + 'Own' — the console holds 5 WARN skip/disable lines")
+			}),
+		))
 
-	myWindow.Resize(fyne.NewSize(600, 600))
-	myWindow.Show()
-	myApp.Run()
+	controls := container.NewVBox(presentCard, syncCard, onchangeCard, submitCard, badCard)
+	logPanel := container.NewBorder(
+		widget.NewLabelWithStyle("Event log", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+		nil, nil, nil, logLabel)
+
+	rightSplit := container.NewVSplit(container.NewScroll(controls), logPanel)
+	rightSplit.Offset = 0.6
+
+	split := container.NewHSplit(left, rightSplit)
+	split.Offset = 0.52
+
+	w.SetContent(split)
+	w.Resize(fyne.NewSize(1250, 760))
+	w.ShowAndRun()
 }

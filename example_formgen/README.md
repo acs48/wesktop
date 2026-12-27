@@ -1,0 +1,33 @@
+# example_formgen — FormGenUtility test bench
+
+Interactive bench for the 2026-12-27 `FormGenUtility` revision (struct ↔ UI
+tag binding via `formgen` tags). Every card exercises one fixed behavior; the
+intro card lists the full checklist (backlog items FG1..FG10).
+
+## Run
+
+```bash
+go run ./example_formgen          # native
+cd example_formgen && fyne serve  # WASM (http://localhost:8080) — drive with the MOUSE only (backlog D2: the glfw-js keyboard flood is pre-existing Fyne)
+```
+
+Console (stdout) carries the logutil pipeline: `main` startup INFO, `formgen`
+construction DEBUG summaries, and the WARN skip/disable lines that the
+"Bad inputs" card provokes.
+
+## What the bench demonstrates
+
+| Card | Behavior |
+|------|----------|
+| 1. Presentations | flat / scrollable / tabbed / embedded — built over ONE shared field-widget set; only one visible at a time. Tab order = first-seen (`General`, `Timing`, `Net`), deterministic for multi-struct forms (FG1); `minSize` acts as a minimum on both axes (FG2) |
+| 2. Programmatic sync | `OverrideEntry`/`ResetStruct` push struct values into the entries WITHOUT firing any `onchange` (FG6, `applying` guard); a nil `*bool` syncs to the visible `default` option; reset clears dropdowns (FG4) |
+| 3. User interaction | `onchange` fires only from real edits — dropdowns get the **named int type** (not the option string), radio/check groups fan out to **every** member's callback with its own bool (FG5) |
+| 4. OnSubmit swap | all submit paths read the CURRENT `fgu.OnSubmit` (FG8) — confirm from any presentation |
+| 5. Bad inputs | nil / int / nil-pointer / by-value struct entries are skipped with WARN lines (FG9 — by-value would panic on submit); a wrong-`onchange`-argument callback is disabled at construction with a WARN; unexported embedded fields never render (FG3 note) |
+
+## Shadowing check (FG3)
+
+`ServerConfig` embeds `BasePrefs`, which has a `Name` field that
+`ServerConfig.Name` shadows. The embedded `SHADOWED base Name` entry must not
+appear in any presentation — the shallowest definition wins, exactly like the
+Go selector.
