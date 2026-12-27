@@ -34,13 +34,18 @@ import (
 //
 // Supported keys:
 //   - desc: Field description (also the radio / check GROUP key)
-//   - label: Option label inside a radio / check group (default: field name)
+//   - label: Option label inside a radio / check group (default: field name).
+//     Two members sharing a group label (case-insensitively) are caller
+//     misuse: the group renders ONE option, the LAST field owns the binding,
+//     and a WARN is logged at construction.
 //   - tab: Tab name for the tabbed presentation (default "General")
 //   - default: Default value
 //   - min: Minimum value (numeric/duration/timestamp)
 //   - max: Maximum value (numeric/duration/timestamp)
 //   - size: String max length (bytes)
-//   - options: Dropdown options (int-based types), separated by |||
+//   - options: Dropdown options (int-based types), separated by |||. Duplicate
+//     option texts are caller misuse (construction WARN — the second copy is
+//     unreachable, Select.SelectedIndex() resolves the first match).
 //   - radio: Marks a bool field as member of the desc-named radio group (value ignored)
 //   - check: Marks a bool field as member of the desc-named check group (value ignored)
 //   - onchange: Method name on the struct; invoked as func(<field type>, error)
@@ -135,6 +140,11 @@ func FormGenTagParser(tag string) map[string]string {
 //   - Radio / check groups are bool-only and keyed by `desc`: fields
 //     sharing a desc merge into ONE group widget (the tag value is ignored).
 //     Enable/Disable and re-sync of one member act on the whole group.
+//     Two members sharing desc AND label (case-insensitively — the widgets
+//     match options by text) are caller misuse: the group renders ONE option,
+//     the LAST processed field owns the option's binding (the first field
+//     never updates on confirm and its `onchange` never fires), and a WARN
+//     is logged at construction.
 //   - `onchange` names a method on the struct (value or pointer receiver)
 //     with signature func(<field type>, error); any other signature —
 //     including a wrong first-argument type — is rejected and logged
@@ -270,6 +280,20 @@ func sameLabelSet(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// collidingGroupLabel reports whether label collides case-insensitively with
+// an option already registered in a radio / check group, returning the
+// registered text. The widgets match options by text (CheckGroup with
+// strings.EqualFold), so "Fast" and "fast" are ONE option at the widget
+// level even though the per-group field/callback maps would hold two keys.
+func collidingGroupLabel(registered map[string]reflect.Value, label string) (string, bool) {
+	for existing := range registered {
+		if strings.EqualFold(existing, label) {
+			return existing, true
+		}
+	}
+	return "", false
 }
 
 // notifyRadioGroup fans a USER radio-group selection out to every member's
@@ -1061,8 +1085,14 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 	case reflect.TypeOf(true):
 		if checkGroupOk {
 			var mEntry *widget.CheckGroup
+			dupLabel := false
 			if mCheckGroupEntry, ok := state.checkGroupEntries[checkGroupName]; ok {
 				mEntry = mCheckGroupEntry
+				if canonical, dup := collidingGroupLabel(state.checkGroupFields[checkGroupName], label); dup {
+					logutil.Warn("formgen", "field %s: duplicate option label %q in check group %q — one option, last field wins the binding", fieldName, label, checkGroupName)
+					label = canonical
+					dupLabel = true
+				}
 			} else {
 				mEntry = widget.NewCheckGroup([]string{}, nil)
 				mEntry.Horizontal = true
@@ -1077,7 +1107,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			if onChangeCallbackFunc.IsValid() {
 				state.checkGroupCallbacks[checkGroupName][label] = onChangeCallbackFunc
 			}
-			mEntry.Append(label)
+			if !dupLabel {
+				mEntry.Append(label)
+			}
 			state.checkGroupFields[checkGroupName][label] = fieldValue
 
 			fieldSetterFunc = func() {
@@ -1116,8 +1148,14 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			}
 		} else if radioGroupOk {
 			var mEntry *widget.RadioGroup
+			dupLabel := false
 			if mRadioGroupEntry, ok := state.radioGroupEntries[radioGroupName]; ok {
 				mEntry = mRadioGroupEntry
+				if canonical, dup := collidingGroupLabel(state.radioGroupFields[radioGroupName], label); dup {
+					logutil.Warn("formgen", "field %s: duplicate option label %q in radio group %q — one option, last field wins the binding", fieldName, label, radioGroupName)
+					label = canonical
+					dupLabel = true
+				}
 			} else {
 				mEntry = widget.NewRadioGroup([]string{}, nil)
 				mEntry.Horizontal = true
@@ -1132,7 +1170,9 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 			if onChangeCallbackFunc.IsValid() {
 				state.radioGroupCallbacks[radioGroupName][label] = onChangeCallbackFunc
 			}
-			mEntry.Append(label)
+			if !dupLabel {
+				mEntry.Append(label)
+			}
 			state.radioGroupFields[radioGroupName][label] = fieldValue
 
 			fieldSetterFunc = func() {
@@ -1535,6 +1575,16 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 	default:
 		if fieldValue.Kind() == reflect.TypeOf(int(0)).Kind() && dropDownOk {
 			options := strings.Split(dropDown, "|||")
+			// Duplicate option texts silently break Select.SelectedIndex()
+			// (it scans Options for the Selected text and returns the FIRST
+			// match): a field bound to the second copy reads the wrong index.
+			seenOption := make(map[string]bool, len(options))
+			for _, o := range options {
+				if seenOption[o] {
+					logutil.Warn("formgen", "field %s: duplicate dropdown option %q in options=[...] — the second copy is unreachable, SelectedIndex() resolves the first match", fieldName, o)
+				}
+				seenOption[o] = true
+			}
 
 			var defaultVal int
 			defaultParsed := false
