@@ -15,6 +15,8 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/acs48/logutil"
 )
 
 // Regression harness for the 2026-12-27 FormGenUtility general revision
@@ -99,6 +101,44 @@ type fgCheck2 struct {
 func (h *fgCheck2) OnX(v bool, err error) { fgCbCount++; fgCbA = v }
 func (h *fgCheck2) OnY(v bool, err error) { fgCbCount++; fgCbB = v }
 
+// FG17 harness: two members sharing desc AND label (exact and case-variant).
+// The second-processed member must own the single binding.
+type fgRadioDup struct {
+	A bool `formgen:"desc=[RGD];label=[d];radio;onchange=[OnA]"`
+	B bool `formgen:"desc=[RGD];label=[d];radio;onchange=[OnB]"`
+}
+
+func (h *fgRadioDup) OnA(v bool, err error) { fgCbCount++; fgCbA = v }
+func (h *fgRadioDup) OnB(v bool, err error) { fgCbCount++; fgCbB = v }
+
+type fgRadioCaseDup struct {
+	A bool `formgen:"desc=[RGC];label=[Fast];radio;onchange=[OnA]"`
+	B bool `formgen:"desc=[RGC];label=[fast];radio;onchange=[OnB]"`
+}
+
+func (h *fgRadioCaseDup) OnA(v bool, err error) { fgCbCount++; fgCbA = v }
+func (h *fgRadioCaseDup) OnB(v bool, err error) { fgCbCount++; fgCbB = v }
+
+type fgCheckDup struct {
+	X bool `formgen:"desc=[CGD];label=[d];check;onchange=[OnX]"`
+	Y bool `formgen:"desc=[CGD];label=[d];check;onchange=[OnY]"`
+}
+
+func (h *fgCheckDup) OnX(v bool, err error) { fgCbCount++; fgCbA = v }
+func (h *fgCheckDup) OnY(v bool, err error) { fgCbCount++; fgCbB = v }
+
+type fgCheckCaseDup struct {
+	X bool `formgen:"desc=[CGC];label=[Fast];check;onchange=[OnX]"`
+	Y bool `formgen:"desc=[CGC];label=[fast];check;onchange=[OnY]"`
+}
+
+func (h *fgCheckCaseDup) OnX(v bool, err error) { fgCbCount++; fgCbA = v }
+func (h *fgCheckCaseDup) OnY(v bool, err error) { fgCbCount++; fgCbB = v }
+
+type fgDropDupOpt struct {
+	L fgLevel `formgen:"desc=[DD];options=[A|||B|||A]"`
+}
+
 type fgEcho struct {
 	S string `formgen:"desc=[S];onchange=[OnS]"`
 	B bool   `formgen:"desc=[B];onchange=[OnB]"`
@@ -129,6 +169,29 @@ var (
 
 func fgReset() {
 	fgCbCount, fgCbLevel, fgCbA, fgCbB = 0, 0, false, false
+}
+
+// fgCaptureLogs routes the GLOBAL logutil output into a BufferLogger for the
+// duration of the test (tests may configure the global logger — library code
+// must never, AGENTS §Logging), restoring the previous logger on cleanup.
+func fgCaptureLogs(t *testing.T) *logutil.BufferLogger {
+	t.Helper()
+	prev := logutil.GetGlobalLogger()
+	buf := logutil.NewBufferLogger(&logutil.LogFilter{MinLevel: logutil.LevelDebug})
+	logutil.SetGlobalLogger(buf)
+	t.Cleanup(func() { logutil.SetGlobalLogger(prev) })
+	return buf
+}
+
+// fgWarnMessages returns the formgen WARN entries whose message contains substr.
+func fgWarnMessages(buf *logutil.BufferLogger, substr string) []string {
+	var out []string
+	for _, e := range buf.GetEntries() {
+		if e.Level == logutil.LevelWarn && e.Source == "formgen" && strings.Contains(e.Message, substr) {
+			out = append(out, e.Message)
+		}
+	}
+	return out
 }
 
 func fgItem(t *testing.T, fgu *FormGenUtility, desc string) fyne.CanvasObject {
@@ -1096,6 +1159,151 @@ func TestFG16TimePickerBinding(t *testing.T) {
 			t.Error("EnableEntry did not re-enable the picker composite")
 		}
 	})
+}
+
+// ---------------------------------------------------------------------------
+// FG17 — group label collision: two radio/check members sharing desc AND
+// label overwrite the group's field/callback map slots while appending a
+// SECOND duplicate-text option (fyne CheckGroup/RadioGroup match options by
+// text — CheckGroup with strings.EqualFold, so "Fast"/"fast" collide too).
+// Construction must WARN once, render ONE option, and keep last-wins binding.
+// ---------------------------------------------------------------------------
+
+func TestFG17RadioLabelCollisionSingleOption(t *testing.T) {
+	w := p03Window(t)
+	r := &fgRadioDup{}
+
+	fgu := NewFormGenDialog([]interface{}{r}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
+	rg, ok := fgItem(t, fgu, "RGD").(*widget.RadioGroup)
+	if !ok {
+		t.Fatal("radio field did not produce a RadioGroup")
+	}
+	if len(rg.Options) != 1 {
+		t.Fatalf("radio group options = %v, want ONE option — two members sharing desc+label must not append a duplicate-text option", rg.Options)
+	}
+	if descs := fgDescs(fgu); len(descs) != 1 {
+		t.Fatalf("form items = %v, want the single shared group item", descs)
+	}
+
+	fgReset()
+	rg.SetSelected("d")
+	if fgCbCount != 1 || !fgCbB || fgCbA {
+		t.Errorf("fanout fired %d callback(s) A=%v B=%v, want exactly 1 with only the last-registered member B=true (documented last-wins ownership)", fgCbCount, fgCbA, fgCbB)
+	}
+
+	fgu.OverrideField("A")
+	if r.A || !r.B {
+		t.Errorf("confirm: A=%v B=%v, want A=false B=true — the colliding first field never owns the binding, the last field wins", r.A, r.B)
+	}
+}
+
+func TestFG17RadioLabelCollisionWarns(t *testing.T) {
+	w := p03Window(t)
+	buf := fgCaptureLogs(t)
+
+	r := &fgRadioDup{}
+	_ = NewFormGenDialog([]interface{}{r}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
+	if got := fgWarnMessages(buf, `"d"`); len(got) != 1 {
+		t.Fatalf("duplicate radio label warned %d time(s), want exactly 1 construction WARN naming the label — %v", len(got), got)
+	}
+
+	buf.Clear()
+	rc := &fgRadioCaseDup{}
+	fgu := NewFormGenDialog([]interface{}{rc}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
+	if got := fgWarnMessages(buf, `"fast"`); len(got) != 1 {
+		t.Fatalf("case-variant duplicate warned %d time(s), want exactly 1 — \"Fast\" and \"fast\" are ONE option at the widget level — %v", len(got), got)
+	}
+	rg, ok := fgItem(t, fgu, "RGC").(*widget.RadioGroup)
+	if !ok {
+		t.Fatal("radio field did not produce a RadioGroup")
+	}
+	if len(rg.Options) != 1 {
+		t.Fatalf("case-variant options = %v, want one option", rg.Options)
+	}
+	fgReset()
+	rg.SetSelected("Fast")
+	if fgCbCount != 1 || !fgCbB || fgCbA {
+		t.Errorf("case-variant fanout fired %d callback(s) A=%v B=%v, want exactly 1 with only last member B=true", fgCbCount, fgCbA, fgCbB)
+	}
+}
+
+func TestFG17CheckLabelCollisionSingleOption(t *testing.T) {
+	w := p03Window(t)
+	c := &fgCheckCaseDup{}
+
+	fgu := NewFormGenDialog([]interface{}{c}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
+	cg, ok := fgItem(t, fgu, "CGC").(*widget.CheckGroup)
+	if !ok {
+		t.Fatal("check field did not produce a CheckGroup")
+	}
+	// The case-variant is the visible class for CheckGroup: fyne's own
+	// update() dedupes EXACT duplicate texts, but "Fast"/"fast" survive it
+	// and render twice (and the widget matches options with EqualFold).
+	if len(cg.Options) != 1 {
+		t.Fatalf("check group options = %v, want ONE option — case-variant duplicate texts are one option at the widget level", cg.Options)
+	}
+	if descs := fgDescs(fgu); len(descs) != 1 {
+		t.Fatalf("form items = %v, want the single shared group item", descs)
+	}
+
+	fgReset()
+	cg.SetSelected([]string{"Fast"})
+	if fgCbCount != 1 || !fgCbB || fgCbA {
+		t.Errorf("fanout fired %d callback(s) X=%v Y=%v, want exactly 1 with only the last-registered member Y=true (documented last-wins ownership)", fgCbCount, fgCbA, fgCbB)
+	}
+
+	fgu.OverrideField("X")
+	if c.X || !c.Y {
+		t.Errorf("confirm: X=%v Y=%v, want X=false Y=true — the colliding first field never owns the binding, the last field wins", c.X, c.Y)
+	}
+}
+
+func TestFG17CheckLabelCollisionWarns(t *testing.T) {
+	w := p03Window(t)
+	buf := fgCaptureLogs(t)
+
+	c := &fgCheckDup{}
+	_ = NewFormGenDialog([]interface{}{c}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
+	if got := fgWarnMessages(buf, `"d"`); len(got) != 1 {
+		t.Fatalf("duplicate check label warned %d time(s), want exactly 1 construction WARN naming the label — %v", len(got), got)
+	}
+
+	buf.Clear()
+	cc := &fgCheckCaseDup{}
+	fgu := NewFormGenDialog([]interface{}{cc}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
+	if got := fgWarnMessages(buf, `"fast"`); len(got) != 1 {
+		t.Fatalf("case-variant duplicate warned %d time(s), want exactly 1 — the fyne CheckGroup itself matches options with strings.EqualFold — %v", len(got), got)
+	}
+	cg, ok := fgItem(t, fgu, "CGC").(*widget.CheckGroup)
+	if !ok {
+		t.Fatal("check field did not produce a CheckGroup")
+	}
+	if len(cg.Options) != 1 {
+		t.Fatalf("case-variant options = %v, want one option", cg.Options)
+	}
+	fgReset()
+	cg.SetSelected([]string{"Fast"})
+	if fgCbCount != 1 || !fgCbB || fgCbA {
+		t.Errorf("case-variant fanout fired %d callback(s) X=%v Y=%v, want exactly 1 with only last member Y=true", fgCbCount, fgCbA, fgCbB)
+	}
+}
+
+func TestFG17DropdownDuplicateOptionWarns(t *testing.T) {
+	w := p03Window(t)
+	buf := fgCaptureLogs(t)
+
+	d := &fgDropDupOpt{}
+	fgu := NewFormGenDialog([]interface{}{d}, "t", "ok", "no", nil, w, fyne.NewSize(10, 10))
+	if got := fgWarnMessages(buf, `"A"`); len(got) != 1 {
+		t.Fatalf("duplicate dropdown option warned %d time(s), want exactly 1 construction WARN naming the text — %v", len(got), got)
+	}
+	sel, ok := fgItem(t, fgu, "DD").(*widget.Select)
+	if !ok {
+		t.Fatal("dropdown field did not produce a Select")
+	}
+	if strings.Join(sel.Options, ",") != "A,B,A" {
+		t.Errorf("dropdown options = %v, want unchanged (WARN only, no behavior change)", sel.Options)
+	}
 }
 
 // ---------------------------------------------------------------------------
