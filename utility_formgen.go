@@ -145,10 +145,20 @@ func FormGenTagParser(tag string) map[string]string {
 //
 //   - Pass POINTERs to structs: a struct passed by value is skipped (its
 //     copy cannot receive values — two-way binding would panic on submit).
-//   - Embedded structs are flattened. When a field name shadows an embedded
-//     one, the shallowest definition wins (Go selector semantics) and the
-//     shadowed field is not rendered. The embedded struct TYPE must be
-//     exported: promoted fields of an unexported embedded struct are
+//   - Keep tagged field names unique ACROSS the s entries: two bound
+//     structs sharing a tagged field name render two items, but the
+//     setter/sync/enable maps are keyed by bare name and the
+//     LAST-processed struct owns them — the first field's widget still
+//     fires its `onchange`, yet its struct field never receives
+//     submitted values.
+//   - Embedded structs are flattened — value-kind embeds only (an
+//     embedded pointer type such as *Base is NOT flattened; it renders
+//     nothing). Tags never flow into an embed: every field of the
+//     embedded struct carries its own `formgen` tag; untagged ones are
+//     skipped as anywhere else. When a field name shadows an embedded
+//     one, the shallowest definition wins (Go selector semantics) and
+//     the shadowed field is not rendered. The embedded struct TYPE must
+//     be exported: promoted fields of an unexported embedded struct are
 //     read-only through reflect, so that whole embed is skipped.
 //   - Radio / check groups are bool-only and keyed by `desc`: fields
 //     sharing a desc merge into ONE group widget (the tag value is ignored).

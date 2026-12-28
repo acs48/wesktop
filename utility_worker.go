@@ -66,6 +66,16 @@ import (
 //     Stop/Start.
 //   - Several workers may share one fgu (each resolves its own In type);
 //     two workers of the same In both run per confirm (documented cost).
+//   - One worker binds ONE In block, which composes with fgu's two multi-
+//     struct idioms: ENTRY LIST is the optionality vehicle — assemble the
+//     []interface{} conditionally and Start() a worker only per present
+//     block; EMBEDDING is the identity vehicle — when the job is one
+//     record, compose the blocks into a single aggregate struct (embedded
+//     structs flatten) and bind it as In. Embedding cannot express
+//     absence (an embedded block always renders and always snapshots), so
+//     a single worker over conditionally-present blocks needs explicit
+//     presence flags inside the aggregate — or the manual receiver pattern
+//     pulling every present slot with GetData(i).
 type FormGenWorker[In, Out any] struct {
 	dataconnector.DataPublisherBase
 
