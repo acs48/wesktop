@@ -4,8 +4,19 @@
 // Project: https://github.com/acs48/wesktop
 // Licensed under the MIT License; see the LICENSE file for details.
 
-// example_formgen is the interactive test bench for the 2026-12-27
-// FormGenUtility revision. Every card below exercises one of the fixed
+// example_formgen demonstrates wesktop's FormGenUtility — the zero-wrapper
+// typed setter over plain data-holder structs: tag the exported fields and
+// the entire form UI is generated (entries, defaults, validators, radio/check
+// groups, onchange callbacks, four presentations). The value is the UI
+// get/set code you do NOT write.
+//
+// Contract: UI-goroutine-only, the bound struct is UI-owned, and nothing is
+// synchronized internally. OnSubmit/onchange fire on the UI goroutine (see
+// handlerA below for the safe worker hand-off point); share the struct
+// across goroutines only under your own synchronization — the FormGenUtility
+// godoc §Threading and ownership spells it out.
+//
+// Every card below also exercises one of the fixed 2026-12-27 revision
 // behaviors (FG1..FG10 in the repo backlog); the "What to check" card lists
 // the expected observations. onchange activity appears in the event log,
 // library warnings in the console (stdout).
@@ -168,6 +179,12 @@ func main() {
 	ui := &UIConfig{Sidebar: true}
 
 	var onB bool
+	// OnSubmit runs on the UI goroutine AFTER the submit wrote every valid
+	// entry into the struct — reading cfg here is race-free. This is the
+	// supported hand-off point for worker goroutines: copy the fields you
+	// need and pass the COPY out (a go statement / channel send orders it).
+	// A worker holding the LIVE cfg would race the next submit — sharing it
+	// that way is user duty to synchronize.
 	handlerA := func(b bool) { logf("OnSubmit handler A ran (confirmed=%v)", b) }
 	handlerB := func(b bool) { logf("OnSubmit handler B ran (confirmed=%v)", b) }
 
@@ -177,7 +194,11 @@ func main() {
 	// --- left: intro card / embedded presentation -------------------------
 
 	checklist := newWrappedLabel(
-		"What to check (numbers = backlog FG items)\n\n" +
+		"What FormGen is: tag a plain data-holder struct, get the whole typed\n" +
+			"form for free — the UI setter code is the part you never write.\n" +
+			"UI-goroutine-only, no internal sync: the struct is UI-owned; hand\n" +
+			"data to workers by COPYING it out at OnSubmit/onchange (see godoc).\n\n" +
+			"What to check (numbers = backlog FG items)\n\n" +
 			"FG1  Flat dialog: fields appear in tab-creation order (General, Timing,\n" +
 			"     Net) across BOTH structs, once each — stable across rebuilds.\n" +
 			"FG2  Scrollable dialog opens AT LEAST 640x640 (minSize is a minimum,\n" +
@@ -202,8 +223,8 @@ func main() {
 			"     initial keyboard focus (not Focusable).\n\n" +
 			"Presentations SHARE one set of widgets — show ONE at a time; close any\n" +
 			"dialog before pressing 'Embed'.")
-	infoCard := widget.NewCard("wesktop FormGen — revision test bench",
-		"struct↔UI tag binding, 2026-12-27 revision", checklist)
+	infoCard := widget.NewCard("wesktop FormGen — the zero-wrapper typed setter",
+		"struct↔UI tag binding test bench — UI goroutine only (2026-12-27 revision)", checklist)
 	infoWrap := container.NewScroll(infoCard)
 
 	embedForm := fgu.GetWidget(wesktop.KeepStruct) // consumes the first-show flag

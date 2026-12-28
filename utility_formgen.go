@@ -113,6 +113,15 @@ func FormGenTagParser(tag string) map[string]string {
 // Unsupported fields (uint family, nested non-embedded structs, interfaces,
 // other pointers, untagged fields) are silently skipped.
 //
+// # What it is
+//
+// The zero-wrapper typed setter for plain data-holder structs: you tag the
+// exported fields, the form is generated — entries, defaults, validators,
+// radio/check groups, onchange callbacks and four presentations. The value
+// is the UI get/set code you do NOT write. It is a plain Fyne composite
+// with no internal synchronization: see §Threading and ownership for what
+// that means when other goroutines consume the bound struct.
+//
 // # Tag syntax
 //
 // Mainly, the Fyne form inputs are configured via the struct fields' tags,
@@ -164,8 +173,35 @@ func FormGenTagParser(tag string) map[string]string {
 //     input) the field is left untouched and the hosting form/dialog gates
 //     its submit button via fyne.Validatable. A zero field with isrequired
 //     therefore keeps Ok disabled until the user picks a value.
-//   - Every method must run on the UI goroutine (plain Fyne widget
-//     access; no dataconnector listener involved).
+//   - Every method must run on the UI goroutine — see §Threading and
+//     ownership, including what cross-goroutine consumption of the bound
+//     structs requires.
+//
+// # Threading and ownership
+//
+// The base use is single-threaded: construction, every method, every
+// generated widget and every callback run on the UI goroutine, and the
+// bound structs are UI-owned. There is no mutex, atomic or copy inside
+// FormGen — that is what keeps it simple, and what you must respect if
+// another goroutine consumes the same struct.
+//
+//   - Struct WRITES happen on the UI goroutine in three places: submit (all
+//     field setters run, entries failing validation are skipped),
+//     OverrideField and ResetStruct. Struct READS happen in the entry syncs
+//     (keep-values shows, OverrideEntry, syncAllEntries).
+//   - OnSubmit and the onchange callbacks fire on the UI goroutine —
+//     OnSubmit runs AFTER the submit wrote the fields. Reading the struct
+//     inside them is race-free, which makes them the supported hand-off
+//     point: copy the fields you need and pass the COPY to your worker (the
+//     go statement or channel send carries the happens-before edge).
+//   - Sharing the LIVE struct with another goroutine is caller duty: the
+//     next submit (or an OverrideField / ResetStruct) writes the fields
+//     underneath an outside reader. Synchronize with your own lock, on both
+//     sides — use with care.
+//   - Code that mutates a bound struct from a worker must serialize those
+//     writes with the UI's AND marshal the follow-up OverrideEntry (or a
+//     presentation show) onto the UI goroutine with fyne.Do — fyne.Do
+//     orders Fyne access, it does NOT synchronize the field data.
 //
 // # Presentations
 //

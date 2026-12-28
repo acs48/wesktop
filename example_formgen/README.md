@@ -1,8 +1,20 @@
 # example_formgen — FormGenUtility test bench
 
-Interactive bench for the 2026-12-27 `FormGenUtility` revision (struct ↔ UI
-tag binding via `formgen` tags). Every card exercises one fixed behavior; the
-intro card lists the full checklist (backlog items FG1..FG10).
+FormGenUtility is wesktop's **zero-wrapper typed setter** over plain
+data-holder structs: tag the exported fields and the entries, defaults,
+validators, radio/check groups, `onchange` callbacks and four form
+presentations are generated — the value is the UI get/set code you do NOT
+write. This bench runs one `ServerConfig` + `UIConfig` pair through every
+presentation and through the fixed 2026-12-27 revision behaviors (FG1..FG10
+in the repo backlog; the intro card lists the full checklist).
+
+**Threading contract:** UI-goroutine-only, nothing synchronized internally —
+the bound struct is UI-owned. `OnSubmit`/`onchange` fire on the UI goroutine
+(`OnSubmit` runs after the submit wrote the fields): that is the supported
+hand-off point — copy what your worker needs and pass the COPY out. A
+worker holding the live struct races the next submit; share it only under
+your own lock (full contract: the `FormGenUtility` godoc
+§Threading and ownership).
 
 ## Run
 

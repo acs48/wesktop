@@ -577,6 +577,54 @@ mw.AddLeftTab("Panel", theme.HomeIcon(), []*MiniWidget{mw1, mw2}, content)
 mw.StatusString.Set("Ready")
 ```
 
+#### FormGenUtility
+
+The zero-wrapper typed setter: tag the exported fields of plain
+data-holder structs and the whole form UI is generated — entries, defaults,
+validators, radio/check groups, `onchange` callbacks. The value is the code
+you do NOT write: the UI get/set layer. Out of the box: `string`(+password)
+/`*string`, all signed int and float widths (+pointers), `bool` (checkbox or
+radio/check group member), `*bool` tri-state, `time.Time` (a
+`MiniDateTimePicker` row), `time.Duration`, `[]string`, and named int types
+as dropdowns (`options=[A|||B|||C]`). Untagged/unsupported fields are
+skipped.
+
+```go
+type LogLevel int
+
+type Config struct {
+    BaseURL   string    `formgen:"desc=[Base URL];default=[http://localhost:8080];isrequired"`
+    Port      int       `formgen:"desc=[Port];default=[8080];min=[1];max=[65535]"`
+    Level     LogLevel  `formgen:"desc=[Log level];options=[Debug|||Info|||Error];onchange=[OnLevel]"`
+    StartTime time.Time `formgen:"desc=[Start time];default=[now];tab=[Timing]"`
+}
+
+func (c *Config) OnLevel(v LogLevel, err error) { /* USER edits only — named-int arg */ }
+
+var cfg Config
+fgu := wesktop.NewFormGenDialog([]interface{}{&cfg}, "Config", "OK", "Cancel",
+    func(confirmed bool) { /* UI goroutine, AFTER the submit wrote the fields */ },
+    w, fyne.NewSize(480, 360))
+
+fgu.ShowScrollableDialog(wesktop.KeepStruct) // or GetDialog / ShowTabbedScrollableDialog / GetWidget
+```
+
+Four presentations (flat dialog, scrollable, tabbed by the `tab` tag,
+embeddable `widget.Form`) share ONE field-widget set — show one at a time.
+Pass struct POINTERS (by-value entries are skipped with a WARN: the copy
+could not receive values). `onchange` fires on real user interaction only —
+construction, `OverrideEntry`, `ResetStruct` and keep-values syncs never
+echo. Entries failing validation are skipped at submit.
+
+Threading: a plain Fyne composite — **UI-goroutine-only, no internal
+synchronization**; the bound struct is UI-owned. `OnSubmit`/`onchange` run
+on the UI goroutine (`OnSubmit` after the submit writes), which makes them
+the safe hand-off point: COPY the fields you need and pass the copy to your
+worker. Sharing the live struct across goroutines is caller duty — the next
+submit writes through an outside reader (full contract: the
+`FormGenUtility` godoc §Threading and ownership; runnable:
+`example_formgen`).
+
 ### Data Connector
 
 The `dataconnector` subpackage provides the publisher/listener pattern that
