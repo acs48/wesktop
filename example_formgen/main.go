@@ -14,7 +14,10 @@
 // synchronized internally. OnSubmit/onchange fire on the UI goroutine (see
 // handlerA below for the safe worker hand-off point); share the struct
 // across goroutines only under your own synchronization — the FormGenUtility
-// godoc §Threading and ownership spells it out.
+// godoc §Threading and ownership spells it out. Card 6 demonstrates the
+// optional DataConnector mode (EnableDataConnector): confirmed submits
+// publish + snapshot the tagged fields and workers pull copies safely —
+// FormGenUtility §DataConnector mode.
 //
 // Every card below also exercises one of the fixed 2026-12-27 revision
 // behaviors (FG1..FG10 in the repo backlog); the "What to check" card lists
@@ -37,6 +40,7 @@ import (
 	"github.com/acs48/logutil"
 
 	"github.com/acs48/wesktop"
+	"github.com/acs48/wesktop/dataconnector"
 )
 
 // emit appends a line to the event log; wired in main().
@@ -119,6 +123,22 @@ func deref(b *bool) any {
 	return *b
 }
 
+// dcListener is the DataConnector worker signal: NewDataReader runs on the
+// PUBLISHING (UI) goroutine, so it must not pull or log directly — it only
+// signals, and the worker goroutine there calls the thread-safe pulls.
+type dcListener struct {
+	dataconnector.DataListenerBase
+	ch chan struct{}
+}
+
+func (l *dcListener) NewDataReader() bool {
+	select {
+	case l.ch <- struct{}{}:
+	default: // coalesce: a pull always fetches the LATEST snapshot anyway
+	}
+	return true
+}
+
 // --- bad-input harness (construction only; console shows the WARN lines) ----
 
 type badSigCfg struct {
@@ -191,6 +211,24 @@ func main() {
 	fgu := wesktop.NewFormGenDialog([]interface{}{cfg, ui},
 		"Server + UI config", "Confirm", "Discard", handlerA, w, fyne.NewSize(640, 640))
 
+	// DataConnector worker: it only wakes on the signal from dcListener (the
+	// pull + the UI-side logging are marshalled correctly), demonstrating the
+	// safe pattern — the worker NEVER reads cfg/ui directly.
+	dcCh := make(chan struct{}, 1)
+	dcL := &dcListener{ch: dcCh}
+	go func() {
+		for range dcCh {
+			v, ok := fgu.GetData(0) // thread-safe copy of cfg (index 0)
+			if !ok {
+				continue
+			}
+			snap := v.(ServerConfig)
+			fyne.Do(func() { // worker -> UI marshal for the log line
+				logf("worker GetData(0): Name=%q Port=%d Level=%d (copy, off-UI)", snap.Name, snap.Port, snap.Level)
+			})
+		}
+	}()
+
 	// --- left: intro card / embedded presentation -------------------------
 
 	checklist := newWrappedLabel(
@@ -221,6 +259,9 @@ func main() {
 			"     date or type HH:MM:SS + Enter to commit; the sync/reset buttons push\n" +
 			"     values into it WITHOUT any log lines, and it never steals the\n" +
 			"     initial keyboard focus (not Focusable).\n\n" +
+			"DC   Card 6 enables DataConnector mode: a confirm publishes + snapshots\n" +
+			"     the tagged fields and a WORKER GOROUTINE pulls a safe copy\n" +
+			"     (untagged/unexported fields arrive zero) — OnSubmit keeps running.\n\n" +
 			"Presentations SHARE one set of widgets — show ONE at a time; close any\n" +
 			"dialog before pressing 'Embed'.")
 	infoCard := widget.NewCard("wesktop FormGen — the zero-wrapper typed setter",
@@ -332,7 +373,24 @@ func main() {
 			}),
 		))
 
-	controls := container.NewVBox(presentCard, syncCard, onchangeCard, submitCard, badCard)
+	dcAttached := false
+	dcCard := widget.NewCard("6. DataConnector mode — thread-safe pulls for workers",
+		"EnableDataConnector: every CONFIRM publishes + snapshots the TAGGED fields; the worker goroutine pulls copies (untagged/unexported arrive zero)",
+		container.NewVBox(
+			widget.NewButton("Enable DataConnector + attach listener", func() {
+				if dcAttached {
+					logf("listener already attached — AddListener does not dedupe, so re-adding would double the signals")
+					return
+				}
+				dcAttached = true
+				fgu.EnableDataConnector()
+				fgu.AddListener(dcL)
+				logf("DataConnector ON — confirm the form now: snapshot + publish run, the worker logs its own line")
+			}),
+			newWrappedLabel("Then press 'Swap handler' card too: OnSubmit keeps working — the snapshot/publish is NOT the user callback.\n"+
+				"Expect a 'worker GetData(0)' line per confirm showing the LAST CONFIRMED values (mid-typing edits are invisible until confirmed).")))
+
+	controls := container.NewVBox(presentCard, syncCard, onchangeCard, submitCard, badCard, dcCard)
 	logPanel := container.NewBorder(
 		widget.NewLabelWithStyle("Event log", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 		nil, nil, nil, logLabel)

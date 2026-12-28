@@ -14,7 +14,11 @@ the bound struct is UI-owned. `OnSubmit`/`onchange` fire on the UI goroutine
 hand-off point — copy what your worker needs and pass the COPY out. A
 worker holding the live struct races the next submit; share it only under
 your own lock (full contract: the `FormGenUtility` godoc
-§Threading and ownership).
+§Threading and ownership). The optional **DataConnector mode** (card 6) is
+the supported alternative: `EnableDataConnector()` turns every confirmed
+submit into a publish + internally synchronized snapshot, and a worker
+goroutine pulls tagged-field copies with `GetData` — no user-side locking,
+but the copy carries ONLY the tagged fields (everything else arrives zero).
 
 ## Run
 
@@ -36,6 +40,7 @@ construction DEBUG summaries, and the WARN skip/disable lines that the
 | 3. User interaction | `onchange` fires only from real edits — dropdowns get the **named int type** (not the option string), radio/check groups fan out to **every** member's callback with its own bool (FG5) |
 | 4. OnSubmit swap | all submit paths read the CURRENT `fgu.OnSubmit` (FG8) — confirm from any presentation |
 | 5. Bad inputs | nil / int / nil-pointer / by-value struct entries are skipped with WARN lines (FG9 — by-value would panic on submit); a wrong-`onchange`-argument callback is disabled at construction with a WARN; unexported embedded fields never render (FG3 note) |
+| 6. DataConnector mode | `EnableDataConnector()`: a CONFIRMED submit publishes + snapshots the tagged fields; the signal-only listener wakes a WORKER goroutine that pulls with `fgu.GetData(0)` (never touches Fyne); un-typed edits stay invisible until confirmed, and the user `OnSubmit` keeps running alongside the publish (FG8 trap pinned) |
 
 ## Shadowing check (FG3)
 

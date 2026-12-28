@@ -625,6 +625,16 @@ submit writes through an outside reader (full contract: the
 `FormGenUtility` godoc §Threading and ownership; runnable:
 `example_formgen`).
 
+Need worker-side consumption without sharing the live structs?
+`fgu.EnableDataConnector()` switches on the safe pattern: every CONFIRMED
+submit refreshes an internally synchronized snapshot of the tagged fields
+and publishes a `NewDataAvaliable()` (FormGenUtility is a
+`DataPublisher`); workers `AddListener`, signal their goroutine, and pull
+private copies with `fgu.GetData(i)` / `fgu.CopyOut(i, &dest)` /
+`wesktop.FormGenCopyOf[T](fgu)` — untagged/unexported fields arrive zero in
+the copy. `OnSubmit` keeps working unchanged alongside it. Contract: the
+godoc §DataConnector mode.
+
 ### Data Connector
 
 The `dataconnector` subpackage provides the publisher/listener pattern that

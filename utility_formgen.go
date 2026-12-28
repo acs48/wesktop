@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -21,6 +23,8 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/acs48/logutil"
+
+	"github.com/acs48/wesktop/dataconnector"
 )
 
 // FormGenTagParser parses the compact formgen tag syntax.
@@ -203,6 +207,43 @@ func FormGenTagParser(tag string) map[string]string {
 //     presentation show) onto the UI goroutine with fyne.Do — fyne.Do
 //     orders Fyne access, it does NOT synchronize the field data.
 //
+// # DataConnector mode
+//
+// EnableDataConnector switches on a thread-safe consumption pattern that
+// needs NO synchronization in user code: FormGenUtility is a
+// dataconnector.DataPublisher (push-then-pull, like the rest of wesktop),
+// and the UI goroutine stays the ONLY writer of the bound structs.
+//
+//   - A CONFIRMED submit (any presentation) becomes one atomic step: all
+//     field setters run, then an internal mutex-protected snapshot of the
+//     bound structs is refreshed, then NewDataAvaliable() publishes the
+//     change, and the user's current OnSubmit runs LAST (FG8 semantics —
+//     re-assigning fgu.OnSubmit never disables the snapshot/publish).
+//     Dismisses publish nothing.
+//   - A worker registers with AddListener; its NewDataReader runs on the
+//     publishing (UI) goroutine, so it must only SIGNAL its own goroutine
+//     (channel) and pull there — never touch Fyne (the standard
+//     DataPublisher contract). Pulling means GetData(i) / CopyOut(i, &dest)
+//     / FormGenCopyOf[T](fgu): each returns a private value copy of the
+//     LAST CONFIRMED snapshot, safe to keep across later submits; pulls
+//     never see half-edited entries (later edits update the live structs
+//     only, and the snapshot is rewritten wholesale at confirm).
+//   - The snapshot copies ONLY the formgen-tagged fields FormGen binds;
+//     every other field (untagged, unexported) arrives ZERO in the copy —
+//     fine for the base use of pure data-holder structs, a hard limit for
+//     hybrid structs (keep using the original pattern then). The copy is
+//     shallow per field, which is safe because FormGen assigns whole fresh
+//     values on every write — do not hand copy internals (slices,
+//     pointers) back to the UI or mutate them yourself.
+//   - Two coexisting patterns: ORIGINAL — share the struct pointers and
+//     follow §Threading and ownership (copy out inside OnSubmit/onchange);
+//     SAFE — share the *FormGenUtility, receive publishes, pull copies.
+//     GetData before the first confirmed submit (and for skipped entries:
+//     nil, by-value or unsupported) returns ok=false with a warn-once.
+//   - Mode is opt-in, idempotent and zero-cost when off (one atomic check
+//     per submit); the mutex guards ONLY the snapshot slot — Fyne access
+//     and the live structs keep the single UI-goroutine ownership model.
+//
 // # Presentations
 //
 // NewFormGenDialog builds all presentations up front over the SAME field
@@ -222,6 +263,10 @@ func FormGenTagParser(tag string) map[string]string {
 // real value (there is no placeholder state on a picker), so the first show
 // already displays it and confirming an untouched field writes it.
 type FormGenUtility struct {
+	// DataPublisherBase powers §DataConnector mode: EnableDataConnector arms
+	// publish-on-confirm; without it the publisher is inert.
+	dataconnector.DataPublisherBase
+
 	s []any
 
 	w          fyne.Window
@@ -245,6 +290,25 @@ type FormGenUtility struct {
 	// applying marks programmatic entry syncs (construction, keep-values,
 	// OverrideEntry) so the onchange callbacks never echo. UI goroutine only.
 	applying bool
+
+	// DataConnector mode (§DataConnector mode). dcEnabled is atomic so a
+	// worker's pull sees EnableDataConnector race-free; dcLock guards ONLY
+	// dcCopies (the snapshot slot) — live structs stay UI-goroutine-owned.
+	dcEnabled  atomic.Bool
+	dcLock     sync.Mutex
+	dcPlans    []fgCopyPlan // immutable after construction, parallel to s
+	dcCopies   []any        // last confirmed snapshot, nil slot = skipped entry
+	dcWarnOff  atomic.Bool
+	dcWarnNone atomic.Bool
+	dcWarnType atomic.Bool
+}
+
+// fgCopyPlan is the DataConnector copy recipe for one accepted bound struct:
+// its type plus the reflect index paths of every tagged field collected at
+// construction (shadowed fields included — distinct memory, both copied).
+type fgCopyPlan struct {
+	typ   reflect.Type
+	paths [][]int
 }
 
 // OverrideEntry overrides the content of the entry from the value stored in the specified field.
@@ -1734,17 +1798,19 @@ func (fgu *FormGenUtility) processField(field reflect.StructField, fieldValue re
 }
 
 // fgPendingField is one collected candidate form field with its embedding
-// depth (0 = top-level struct).
+// depth (0 = top-level struct) and its reflect index path from the top
+// struct (needed by the DataConnector copy plan).
 type fgPendingField struct {
 	field reflect.StructField
 	value reflect.Value
 	depth int
+	path  []int
 }
 
 // collectStructFields flattens the struct, recursing into embedded
 // (anonymous) structs — enabling inheritance support. Only tagged fields
 // are collected (untagged fields neither render nor shadow).
-func (fgu *FormGenUtility) collectStructFields(structValue reflect.Value, structType reflect.Type, depth int, out *[]fgPendingField) {
+func (fgu *FormGenUtility) collectStructFields(structValue reflect.Value, structType reflect.Type, depth int, prefix []int, out *[]fgPendingField) {
 	for i := 0; i < structType.NumField(); i++ {
 		field := structType.Field(i)
 		if !field.IsExported() {
@@ -1755,16 +1821,26 @@ func (fgu *FormGenUtility) collectStructFields(structValue reflect.Value, struct
 
 		// Check if this is an embedded (anonymous) struct
 		if field.Anonymous && field.Type.Kind() == reflect.Struct {
-			// Recursively collect (embedded) struct fields
-			fgu.collectStructFields(fieldValue, field.Type, depth+1, out)
+			// Recursively collect (embedded) struct fields, extending the
+			// index path with this embed's field index.
+			fgu.collectStructFields(fieldValue, field.Type, depth+1, joinIndexPath(prefix, i), out)
 			continue
 		}
 
 		if _, ok := field.Tag.Lookup("formgen"); !ok {
 			continue
 		}
-		*out = append(*out, fgPendingField{field: field, value: fieldValue, depth: depth})
+		*out = append(*out, fgPendingField{field: field, value: fieldValue, depth: depth, path: joinIndexPath(prefix, i)})
 	}
+}
+
+// joinIndexPath returns a fresh index path = prefix + [i] (copied so each
+// collected field owns an independent slice — the recursion reuses prefix).
+func joinIndexPath(prefix []int, i int) []int {
+	p := make([]int, len(prefix)+1)
+	copy(p, prefix)
+	p[len(prefix)] = i
+	return p
 }
 
 // dedupeShadowedFields applies Go selector semantics to collected fields:
@@ -1802,13 +1878,20 @@ func dedupeShadowedFields(fields []fgPendingField) []fgPendingField {
 }
 
 // processStructFields processes all tagged fields in a struct, including
-// embedded structs (see collectStructFields / dedupeShadowedFields).
-func (fgu *FormGenUtility) processStructFields(structValue reflect.Value, structType reflect.Type, topValue reflect.Value, state *formFieldState) {
+// embedded structs (see collectStructFields / dedupeShadowedFields), and
+// returns the index paths of ALL collected tagged fields (the DataConnector
+// copy plan — shadowed fields included, they are distinct memory).
+func (fgu *FormGenUtility) processStructFields(structValue reflect.Value, structType reflect.Type, topValue reflect.Value, state *formFieldState) [][]int {
 	var collected []fgPendingField
-	fgu.collectStructFields(structValue, structType, 0, &collected)
+	fgu.collectStructFields(structValue, structType, 0, nil, &collected)
 	for _, pf := range dedupeShadowedFields(collected) {
 		fgu.processField(pf.field, pf.value, topValue, state)
 	}
+	paths := make([][]int, 0, len(collected))
+	for _, pf := range collected {
+		paths = append(paths, pf.path)
+	}
+	return paths
 }
 
 func (fgu *FormGenUtility) createFormItems() (map[string][]*widget.FormItem, []string) {
@@ -1830,25 +1913,34 @@ func (fgu *FormGenUtility) createFormItems() (map[string][]*widget.FormItem, []s
 	fgu.applying = true
 	defer func() { fgu.applying = prevApplying }()
 
+	// DataConnector copy plans, parallel to s (a nil-typ plan marks a
+	// skipped entry — its snapshot slot stays empty).
+	plans := make([]fgCopyPlan, 0, len(fgu.s))
+
 	for i := range fgu.s {
 		if fgu.s[i] == nil {
 			logutil.Warn("formgen", "entry %d is nil — skipped", i)
+			plans = append(plans, fgCopyPlan{})
 			continue
 		}
 		v := reflect.Indirect(reflect.ValueOf(fgu.s[i]))
 		if !v.IsValid() || v.Kind() != reflect.Struct {
 			logutil.Warn("formgen", "entry %d is %T (not a struct or a nil struct pointer) — skipped", i, fgu.s[i])
+			plans = append(plans, fgCopyPlan{})
 			continue
 		}
 		if !v.CanAddr() {
 			logutil.Warn("formgen", "entry %d is %T (struct value, not a pointer — the copy cannot receive submitted values) — skipped", i, fgu.s[i])
+			plans = append(plans, fgCopyPlan{})
 			continue
 		}
 		t := v.Type()
 
 		// Process all fields including embedded structs
-		fgu.processStructFields(v, t, v, state)
+		paths := fgu.processStructFields(v, t, v, state)
+		plans = append(plans, fgCopyPlan{typ: t, paths: paths})
 	}
+	fgu.dcPlans = plans
 
 	// Accumulate the flat form ONCE, tabs in first-seen order (iterating
 	// the tab map — let alone once per struct — gave nondeterministic,
@@ -2020,12 +2112,164 @@ func (fgu *FormGenUtility) runFieldSetters() {
 	}
 }
 
-// notifySubmit invokes the CURRENT fgu.OnSubmit (read at submit time, so it
-// can be replaced after construction on every presentation path).
+// notifySubmit implements the §DataConnector mode submit step (confirmed +
+// enabled → snapshot, publish) and then invokes the CURRENT fgu.OnSubmit
+// (read at submit time, so it can be replaced after construction on every
+// presentation path — replacing it never disables the snapshot/publish).
 func (fgu *FormGenUtility) notifySubmit(b bool) {
+	if b && fgu.dcEnabled.Load() {
+		fgu.snapshotCopies()
+		fgu.NewDataAvaliable()
+	}
 	if fgu.OnSubmit != nil {
 		fgu.OnSubmit(b)
 	}
+}
+
+// EnableDataConnector arms the thread-safe DataConnector consumption
+// pattern (see FormGenUtility §DataConnector mode): every CONFIRMED submit
+// refreshes an internal mutex-protected snapshot of the tagged struct
+// fields and publishes a NewDataAvaliable() before the user's OnSubmit
+// runs. Workers attach with AddListener, signal their own goroutine from
+// NewDataReader (it runs on the UI goroutine) and pull last-confirmed
+// copies with GetData / CopyOut / FormGenCopyOf. Idempotent; inert (and
+// zero-cost) until called. The bound structs must keep being mutated ONLY
+// from the UI goroutine — the snapshot, not the live structs, is the
+// goroutine-safe channel.
+func (fgu *FormGenUtility) EnableDataConnector() {
+	if fgu.dcEnabled.Swap(true) {
+		logutil.Debug("formgen", "EnableDataConnector: already enabled — no-op")
+		return
+	}
+	logutil.Debug("formgen", "DataConnector mode enabled — confirmed submits snapshot the tagged fields and publish")
+}
+
+// snapshotCopies rebuilds every bound struct's copy from the live tagged
+// fields. Runs on the UI goroutine inside a submit (UI owns the live
+// structs); only the slot swap takes dcLock.
+func (fgu *FormGenUtility) snapshotCopies() {
+	copies := make([]any, len(fgu.dcPlans))
+	total := 0
+	for i := range fgu.dcPlans {
+		plan := fgu.dcPlans[i]
+		if plan.typ == nil {
+			continue // skipped entry: nil slot — pulls report ok=false
+		}
+		src := reflect.Indirect(reflect.ValueOf(fgu.s[i]))
+		dst := reflect.New(plan.typ).Elem()
+		for _, p := range plan.paths {
+			dst.FieldByIndex(p).Set(src.FieldByIndex(p))
+		}
+		copies[i] = dst.Interface()
+		total += len(plan.paths)
+	}
+	fgu.dcLock.Lock()
+	fgu.dcCopies = copies
+	fgu.dcLock.Unlock()
+	logutil.Debug("formgen", "DataConnector snapshot refreshed — %d field copy(ies) across %d struct(s)", total, len(fgu.dcPlans))
+}
+
+// snapshotAt returns the stored i-th snapshot. Callers must hold dcLock.
+func (fgu *FormGenUtility) snapshotAt(i int) (any, bool) {
+	if !fgu.dcEnabled.Load() {
+		if fgu.dcWarnOff.CompareAndSwap(false, true) {
+			logutil.Warn("formgen", "GetData/CopyOut: DataConnector mode is not enabled (call EnableDataConnector) — no snapshots")
+		}
+		return nil, false
+	}
+	if i < 0 || i >= len(fgu.dcCopies) || fgu.dcCopies[i] == nil {
+		if fgu.dcWarnNone.CompareAndSwap(false, true) {
+			logutil.Warn("formgen", "GetData/CopyOut: no snapshot at index %d — no confirmed submit yet, a skipped entry, or index out of range (bound entries: %d)", i, len(fgu.s))
+		}
+		return nil, false
+	}
+	return fgu.dcCopies[i], true
+}
+
+// GetData returns a private value copy of the i-th bound struct's LAST
+// CONFIRMED snapshot (DataConnector mode, index = position in the s slice
+// passed to NewFormGenDialog). Safe from any goroutine; touches no Fyne
+// object. Only tagged fields are populated — untagged/unexported arrive
+// zero. Returns ok=false (warn-once) when the mode is off, nothing was
+// confirmed yet, the slot belongs to a skipped entry or i is out of range.
+// The returned value stays valid across later submits.
+func (fgu *FormGenUtility) GetData(i int) (any, bool) {
+	fgu.dcLock.Lock()
+	defer fgu.dcLock.Unlock()
+	src, ok := fgu.snapshotAt(i)
+	if !ok {
+		return nil, false
+	}
+	sv := reflect.ValueOf(src)
+	out := reflect.New(sv.Type()).Elem()
+	out.Set(sv)
+	return out.Interface(), true
+}
+
+// CopyOut is the no-interface-boxing form of GetData: it assigns the i-th
+// last-confirmed snapshot into *dest (a pointer to the bound struct type —
+// no type assertion needed on the worker side). Returns false (warn-once)
+// when GetData would fail or dest is not a settable pointer of an
+// assignable type. Safe from any goroutine.
+func (fgu *FormGenUtility) CopyOut(i int, dest any) bool {
+	dv := reflect.ValueOf(dest)
+	if !dv.IsValid() || dv.Kind() != reflect.Pointer || dv.IsNil() {
+		if fgu.dcWarnType.CompareAndSwap(false, true) {
+			logutil.Warn("formgen", "CopyOut: dest must be a non-nil pointer to the bound struct type")
+		}
+		return false
+	}
+	fgu.dcLock.Lock()
+	defer fgu.dcLock.Unlock()
+	src, ok := fgu.snapshotAt(i)
+	if !ok {
+		return false
+	}
+	sv := reflect.ValueOf(src)
+	ed := dv.Elem()
+	if !ed.CanSet() || !sv.Type().AssignableTo(ed.Type()) {
+		if fgu.dcWarnType.CompareAndSwap(false, true) {
+			logutil.Warn("formgen", "CopyOut: snapshot of type %s is not assignable to dest element %s", sv.Type(), ed.Type())
+		}
+		return false
+	}
+	ed.Set(sv)
+	return true
+}
+
+// FormGenCopyOf is the generic sugar over the DataConnector snapshot: it
+// returns the last-confirmed copy of the bound struct of type T (found by
+// type — no index, no assertion), auto-resolving the slot among the s
+// entries. (Go methods cannot carry type parameters, hence the package
+// level form.) Returns ok=false warn-once when the mode is off, nothing
+// was confirmed or no bound struct of type T exists.
+func FormGenCopyOf[T any](fgu *FormGenUtility) (T, bool) {
+	var out T
+	fgu.dcLock.Lock()
+	defer fgu.dcLock.Unlock()
+	if !fgu.dcEnabled.Load() {
+		if fgu.dcWarnOff.CompareAndSwap(false, true) {
+			logutil.Warn("formgen", "FormGenCopyOf: DataConnector mode is not enabled (call EnableDataConnector) — no snapshots")
+		}
+		return out, false
+	}
+	want := reflect.TypeOf(out)
+	if want != nil {
+		for _, c := range fgu.dcCopies {
+			if c == nil {
+				continue
+			}
+			sv := reflect.ValueOf(c)
+			if sv.Type() == want {
+				reflect.ValueOf(&out).Elem().Set(sv)
+				return out, true
+			}
+		}
+	}
+	if fgu.dcWarnNone.CompareAndSwap(false, true) {
+		logutil.Warn("formgen", "FormGenCopyOf[%s]: no last-confirmed snapshot of this type bound — not enabled, nothing confirmed yet, or wrong T", want)
+	}
+	return out, false
 }
 
 // FormGenKeepValueOption selects how a presentation syncs entry contents
