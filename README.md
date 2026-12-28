@@ -93,8 +93,9 @@ go test -race -cover ./...
 
 The examples are self-contained: `go run ./example_widgets` (or `fyne serve`
 from inside an example folder for WASM). CI runs the same commands plus
-`GOOS=js GOARCH=wasm go build ./...`, `go vet` and `golangci-lint` on
-Linux, macOS and Windows.
+`GOOS=js GOARCH=wasm go build ./...`, `go vet` and `golangci-lint` on Linux
+and Windows (macOS joins the matrix once it becomes a target — the code
+already builds there).
 
 ---
 
@@ -703,6 +704,60 @@ Fyne UI state are responsible for wrapping the UI part of their `NewDataReader()
 in `fyne.Do` — the package intentionally does no thread marshalling for you
 (see the package documentation for the `DoAndWait` deadlock caveat).
 
+#### UIReceiverBase
+
+For the worker → UI direction, `wesktop.UIReceiverBase` (root package —
+`dataconnector` stays Fyne-free by design) is the embeddable receiver
+template that owns the `fyne.Do` knowledge for you: the liveness answer
+stays synchronous on the publishing goroutine, the work runs on the UI
+goroutine from ANY publisher thread, bursts coalesce to one latest-wins
+pass, and work queued before `StopListening` is inert. One receiver per
+publisher keeps identity and unsubscribe granularity clean.
+
+```go
+type statusSink struct{ wesktop.UIReceiverBase } // trivial: implement nothing
+
+sink := &statusSink{}
+sink.OnData = func() { label.SetText(worker.LastResult()) } // UI thread only
+worker.AddListener(sink)                                    // *UIReceiverBase is a DataListener
+// custom receivers, one line:  func (v *view) NewDataReader() bool { return v.Schedule(v.refresh) }
+```
+
+The emitter side keeps its own contract: `fyne.Do` orders Fyne access, never
+your data — the worker must guard its results with its own mutex, or (best
+with coalescing) publish by swapping an immutable snapshot that `OnData`
+pulls. Pair it with FormGen's `EnableDataConnector` (above) for the UI →
+worker direction: copy out at the boundary, single writer per side, one
+marshal point — runnable end to end in `example_formgen` card 6.
+
+#### FormGenWorker
+
+`wesktop.FormGenWorker[In, Out]` wraps that ENTIRE round trip in one
+generic object: it listens to a FormGenUtility's DataConnector publishes,
+pulls the latest confirmed `In` snapshot on a worker goroutine, runs your
+job there, and delivers the latest result back on the UI goroutine — no
+channels, locks or `fyne.Do` in user code.
+
+```go
+w := wesktop.NewFormGenWorker[ServerConfig, Report](fgu,
+    func(cfg ServerConfig, ctx context.Context) Report { return compute(cfg, ctx) }, // worker goroutine — no Fyne
+    func(r Report) { label.SetText(r.Summary) },                                     // UI goroutine, coalesced latest-wins
+)
+w.Start() // Stop()/Start() resumable; Running(), Latest() from any goroutine
+```
+
+`Start` enables DataConnector mode and guard-panics when no bound struct
+has type `In`. The loop is PREEMPTIVE single-flight: a new confirm cancels
+the in-flight job's context and restarts with the newest snapshot — a
+replaced job's result is discarded, so the newest confirm always wins and a
+stale result can never surface (watch `example_worker` re-confirm while the
+job sleeps). A well-behaved job selects on `ctx.Done()`; one that ignores
+it cannot corrupt output, only waste CPU. Panicking jobs are WARN-logged
+and their cycle dropped (the worker survives); errors belong inside `Out`.
+The bridge is itself a `DataPublisher` of `Out` (`Latest()` pull) for your
+own listeners. Dedicated runnable: `example_worker`; also demoed in
+`example_formgen` card 7.
+
 ### Dashboards
 
 The `dashboards` subpackage provides chart and gauge widgets for building web and
@@ -833,6 +888,7 @@ Each example can be run independently:
 | Native menus from one tree | `go run ./example_menu` |
 | Model-driven searchable list | `go run ./example_listablesearchable` |
 | Form Generator | `go run ./example_formgen` |
+| FormGenWorker round trip | `go run ./example_worker` |
 | DateTimePicker | `go run ./example_datetimepicker` |
 | Dashboards | `go run ./example_dashboards` |
 

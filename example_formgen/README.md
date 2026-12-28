@@ -41,6 +41,7 @@ construction DEBUG summaries, and the WARN skip/disable lines that the
 | 4. OnSubmit swap | all submit paths read the CURRENT `fgu.OnSubmit` (FG8) — confirm from any presentation |
 | 5. Bad inputs | nil / int / nil-pointer / by-value struct entries are skipped with WARN lines (FG9 — by-value would panic on submit); a wrong-`onchange`-argument callback is disabled at construction with a WARN; unexported embedded fields never render (FG3 note) |
 | 6. DataConnector mode | `EnableDataConnector()`: a CONFIRMED submit publishes + snapshots the tagged fields; the signal-only listener wakes a WORKER goroutine that pulls with `fgu.GetData(0)` (never touches Fyne); un-typed edits stay invisible until confirmed, and the user `OnSubmit` keeps running alongside the publish (FG8 trap pinned) |
+| 7. FormGenWorker | The whole round trip wrapped in one generic object: `NewFormGenWorker[ServerConfig, fwReport](fgu, job, onResult)` + `Start()/Stop()` — confirm → typed pull → job on a worker goroutine (preemptive: a new confirm cancels the running job and restarts with the newest data) → latest result painted on the UI thread through an internal UIReceiverBase. Shares the form with card 6; see the dedicated `example_worker` for the minimalist version |
 
 ## Shadowing check (FG3)
 

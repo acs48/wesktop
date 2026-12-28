@@ -26,9 +26,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -139,6 +141,30 @@ func (l *dcListener) NewDataReader() bool {
 	return true
 }
 
+// dcResults is the WORKER's return channel — the worker→UI direction of the
+// demo. The worker owns the publisher AND its own result lock (fyne.Do
+// orders Fyne access, never the data); it publishes from its goroutine and
+// a wesktop.UIReceiverBase paints the latest result back on the UI thread
+// — the worker code never calls fyne.Do itself.
+type dcResults struct {
+	dataconnector.DataPublisherBase
+	mu   sync.Mutex
+	text string
+}
+
+func (r *dcResults) publish(text string) {
+	r.mu.Lock()
+	r.text = text
+	r.mu.Unlock()
+	r.NewDataAvaliable() // safe from any goroutine
+}
+
+func (r *dcResults) last() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.text
+}
+
 // --- bad-input harness (construction only; console shows the WARN lines) ----
 
 type badSigCfg struct {
@@ -157,6 +183,13 @@ type innerPrefs struct {
 type unexpEmbedCfg struct {
 	innerPrefs
 	Own string `formgen:"desc=[Own (unexported embed: only this renders)]"`
+}
+
+// fwReport is card 7's computed result — errors would ride inside it
+// (Result{Value, Err} style): the job signature is pure
+// func(In, context.Context) Out.
+type fwReport struct {
+	text string
 }
 
 // ---------------------------------------------------------------------------
@@ -211,9 +244,19 @@ func main() {
 	fgu := wesktop.NewFormGenDialog([]interface{}{cfg, ui},
 		"Server + UI config", "Confirm", "Discard", handlerA, w, fyne.NewSize(640, 640))
 
-	// DataConnector worker: it only wakes on the signal from dcListener (the
-	// pull + the UI-side logging are marshalled correctly), demonstrating the
-	// safe pattern — the worker NEVER reads cfg/ui directly.
+	// DataConnector round trip, both directions:
+	// UI -> worker: confirm publishes, dcListener only SIGNALS, the worker
+	// pulls the snapshot copy off-UI (fgu.GetData — thread-safe by contract).
+	// worker -> UI: the worker posts its result through its OWN publisher +
+	// mutex-protected data; the wesktop.UIReceiverBase coalesces and runs
+	// the paint on the UI goroutine — the worker code never calls fyne.Do.
+	results := &dcResults{}
+	resLabel := widget.NewLabel("worker→UI: nothing confirmed yet")
+	results.AddListener(wesktop.NewUIReceiver(func() {
+		resLabel.SetText(results.last())
+		logf("UIReceiver: worker result painted on the UI thread (coalesced)")
+	}))
+
 	dcCh := make(chan struct{}, 1)
 	dcL := &dcListener{ch: dcCh}
 	go func() {
@@ -223,9 +266,7 @@ func main() {
 				continue
 			}
 			snap := v.(ServerConfig)
-			fyne.Do(func() { // worker -> UI marshal for the log line
-				logf("worker GetData(0): Name=%q Port=%d Level=%d (copy, off-UI)", snap.Name, snap.Port, snap.Level)
-			})
+			results.publish(fmt.Sprintf("worker job done — Name=%q Port=%d Level=%d", snap.Name, snap.Port, snap.Level))
 		}
 	}()
 
@@ -259,9 +300,13 @@ func main() {
 			"     date or type HH:MM:SS + Enter to commit; the sync/reset buttons push\n" +
 			"     values into it WITHOUT any log lines, and it never steals the\n" +
 			"     initial keyboard focus (not Focusable).\n\n" +
-			"DC   Card 6 enables DataConnector mode: a confirm publishes + snapshots\n" +
-			"     the tagged fields and a WORKER GOROUTINE pulls a safe copy\n" +
-			"     (untagged/unexported fields arrive zero) — OnSubmit keeps running.\n\n" +
+			"DC   Card 6 runs the full worker round trip: confirm publishes + snapshots\n" +
+			"     the tagged fields, the worker pulls a safe copy (untagged/unexported\n" +
+			"     arrive zero) and posts its result BACK — a wesktop.UIReceiverBase\n" +
+			"     coalesces it onto the UI thread. OnSubmit keeps running throughout.\n\n" +
+			"FW   Card 7 wraps that same round trip in one type-safe object\n" +
+			"     (wesktop.FormGenWorker): Start, confirm, done — job off-UI, result\n" +
+			"     on-UI, zero plumbing code in user hands.\n\n" +
 			"Presentations SHARE one set of widgets — show ONE at a time; close any\n" +
 			"dialog before pressing 'Embed'.")
 	infoCard := widget.NewCard("wesktop FormGen — the zero-wrapper typed setter",
@@ -374,8 +419,8 @@ func main() {
 		))
 
 	dcAttached := false
-	dcCard := widget.NewCard("6. DataConnector mode — thread-safe pulls for workers",
-		"EnableDataConnector: every CONFIRM publishes + snapshots the TAGGED fields; the worker goroutine pulls copies (untagged/unexported arrive zero)",
+	dcCard := widget.NewCard("6. DataConnector mode — two-way worker/UI, zero fyne.Do in the worker",
+		"UI→worker: confirm publishes + the worker pulls a tagged-field copy via GetData. worker→UI: the worker posts to its own publisher + mutex, a UIReceiverBase coalesces and paints on the UI thread",
 		container.NewVBox(
 			widget.NewButton("Enable DataConnector + attach listener", func() {
 				if dcAttached {
@@ -385,12 +430,36 @@ func main() {
 				dcAttached = true
 				fgu.EnableDataConnector()
 				fgu.AddListener(dcL)
-				logf("DataConnector ON — confirm the form now: snapshot + publish run, the worker logs its own line")
+				logf("DataConnector ON — confirm the form now: the round trip runs, the label below updates")
 			}),
-			newWrappedLabel("Then press 'Swap handler' card too: OnSubmit keeps working — the snapshot/publish is NOT the user callback.\n"+
-				"Expect a 'worker GetData(0)' line per confirm showing the LAST CONFIRMED values (mid-typing edits are invisible until confirmed).")))
+			resLabel,
+			newWrappedLabel("The line above is painted by a wesktop.UIReceiverBase (its OnData runs on the UI goroutine, coalesced). "+
+				"The worker only pulled a copy and posted to its own publisher — it never touched Fyne or called fyne.Do. "+
+				"Press 'Swap handler' too: OnSubmit keeps working (the snapshot/publish is not the user callback).")))
 
-	controls := container.NewVBox(presentCard, syncCard, onchangeCard, submitCard, badCard, dcCard)
+	worker7Label := widget.NewLabel("FormGenWorker: not started")
+	worker7 := wesktop.NewFormGenWorker[ServerConfig, fwReport](fgu,
+		func(cfg ServerConfig, _ context.Context) fwReport {
+			return fwReport{fmt.Sprintf("job done — %s:%d level=%d owner=%s", cfg.Name, cfg.Port, cfg.Level, cfg.Owner)}
+		},
+		func(r fwReport) { worker7Label.SetText(r.text) })
+	worker7Card := widget.NewCard("7. FormGenWorker — the same round trip in 5 lines",
+		"confirm → typed snapshot pull → job on a worker goroutine → result painted on the UI thread: no channels, locks or fyne.Do in user code",
+		container.NewVBox(
+			container.NewHBox(
+				widget.NewButton("Start worker", func() {
+					worker7.Start()
+					logf("FormGenWorker started — confirm the form: the label below repaints on its own")
+				}),
+				widget.NewButton("Stop worker", func() {
+					worker7.Stop()
+					logf("FormGenWorker stopped — Latest() stays available, Start again re-wires it")
+				}),
+			),
+			worker7Label,
+			newWrappedLabel("Shares ONE FormGenUtility with card 6: each confirm drives both the manual wiring and the wrapped worker. Unconfirmed edits are never computed on; re-confirming while the job runs PREEMPTS it and restarts with the newest data (see the dedicated example_worker).")))
+
+	controls := container.NewVBox(presentCard, syncCard, onchangeCard, submitCard, badCard, dcCard, worker7Card)
 	logPanel := container.NewBorder(
 		widget.NewLabelWithStyle("Event log", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 		nil, nil, nil, logLabel)
