@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>{{TITLE}} — wesktop example</title>
+		<link rel="icon" type="image/png" href="icon.png">
+		<style>
+			html, body { height: 100%; margin: 0; overflow: hidden; background: #101014; color: #e8e8ea;
+				font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+			@media (prefers-color-scheme: light) { html, body { background: #f5f5f7; color: #1b1b1f; } }
+			.load { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 14px;
+				align-items: center; justify-content: center; text-align: center; }
+			.load img { width: 110px; height: 110px; border-radius: 16px; }
+			.meta { font-size: 12px; opacity: .55; }
+			.spin { width: 42px; height: 42px; border: 4px solid #88888844; border-top-color: #7aa2c8;
+				border-radius: 50%; animation: s 1s linear infinite; }
+			@keyframes s { to { transform: rotate(360deg); } }
+			#action { font-size: 14px; opacity: .85; }
+			#action.error { color: #e66666; opacity: 1; }
+			a.home { position: fixed; top: 10px; left: 12px; z-index: 1000; font-size: 13px;
+				opacity: .7; text-decoration: none; color: #7aa2c8; }
+			a.home:hover { opacity: 1; }
+		</style>
+		<script>
+			function async_load(file, cb) {
+				var d = document, t = 'script',
+					o = d.createElement(t),
+					s = d.getElementsByTagName(t)[0];
+				o.src = file;
+				o.addEventListener('load', function (e) { cb(e); }, false);
+				s.parentNode.insertBefore(o, s);
+			}
+
+			function webgl_support() {
+				try {
+					var canvas = document.createElement('canvas');
+					return !!window.WebGLRenderingContext &&
+						(canvas.getContext('webgl') || canvas.getContext('experimental-webgl'));
+				} catch (e) {
+					return false;
+				}
+			}
+
+			function fail(msg) {
+				var action = document.getElementById("action");
+				action.textContent = msg;
+				action.className = "error";
+			}
+
+			function download_application() {
+				var action = document.getElementById("action");
+				var main = document.getElementById("main");
+
+				if (!webgl_support()) { fail("WebGL is not supported in this browser"); return; }
+				if (!window.WebAssembly) { fail("WebAssembly is not supported in this browser"); return; }
+
+				async_load("../../wasm_exec.js?v={{SHA}}", function () {
+					// WebAssembly.instantiateStreaming is not currently available in Safari
+					if (WebAssembly && !WebAssembly.instantiateStreaming) { // polyfill
+						WebAssembly.instantiateStreaming = async (resp, importObject) => {
+							const source = await (await resp).arrayBuffer();
+							return await WebAssembly.instantiate(source, importObject);
+						};
+					}
+
+					action.textContent = "Downloading app (first visit ≈35 MB)…";
+					const go = new Go();
+
+					// Hide the loading screen when Fyne creates its canvas
+					var observer = new MutationObserver(function () {
+						if (document.querySelector("canvas")) {
+							main.style.display = "none";
+							observer.disconnect();
+						}
+					});
+					observer.observe(document.body, { childList: true, subtree: true });
+
+					fetch("{{WASM}}").then(function (resp) {
+						if (!resp.ok) { throw new Error("HTTP " + resp.status); }
+						return WebAssembly.instantiateStreaming(resp, go.importObject);
+					}).then(function (result) {
+						action.textContent = "Starting application…";
+						go.run(result.instance);
+					}).catch(function (err) {
+						fail("Failed to load the wasm bundle: " + err);
+					});
+				});
+			}
+		</script>
+	</head>
+	<body scroll="no" style="overflow: hidden" onload="download_application()">
+		<a class="home" href="../../index.html">&larr; all examples</a>
+		<div id="main" class="load">
+			<img src="icon.png" alt="application icon">
+			<div><b>{{TITLE}}</b></div>
+			<div class="meta">wesktop example · {{VERSION}}</div>
+			<div class="spin"></div>
+			<div id="action">Loading…
+				<noscript>JavaScript needs to be enabled for this application to work.</noscript>
+			</div>
+		</div>
+		<input id="dummyEntry" style="position: absolute; left: 0; top: -100pt; z-index: -10; font-size: 32pt;" />
+	</body>
+</html>

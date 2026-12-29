@@ -40,6 +40,7 @@ improvements.md
 *.wasm
 *.apk
 example_*/wasm/
+web/dist/
 
 # Scratch / backup files
 *__

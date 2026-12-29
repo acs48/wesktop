@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>wesktop — live examples</title>
+		<link rel="icon" type="image/png" href="icon.png">
+		<style>
+			html, body { margin: 0; min-height: 100%; background: #101014; color: #e8e8ea;
+				font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+			@media (prefers-color-scheme: light) { html, body { background: #f5f5f7; color: #1b1b1f; } }
+			.wrap { max-width: 880px; margin: 0 auto; padding: 40px 20px 60px; }
+			header { display: flex; align-items: center; gap: 16px; }
+			header img { width: 64px; height: 64px; border-radius: 12px; }
+			h1 { font-size: 26px; margin: 0; }
+			.sub { opacity: .75; font-size: 14px; margin-top: 6px; }
+			.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; margin-top: 28px; }
+			.card { display: flex; gap: 12px; padding: 14px; border-radius: 12px; text-decoration: none;
+				color: inherit; background: #ffffff0d; border: 1px solid #ffffff1a; }
+			@media (prefers-color-scheme: light) { .card { background: #00000008; border-color: #00000014; } }
+			.card:hover { border-color: #7aa2c8; }
+			.card img { width: 40px; height: 40px; border-radius: 8px; flex: none; }
+			.card b { display: block; font-size: 15px; }
+			.card span { display: block; font-size: 12.5px; opacity: .7; margin-top: 3px; }
+			.card i { display: block; font-style: normal; font-size: 11px; opacity: .45; margin-top: 6px; }
+			footer { margin-top: 36px; font-size: 12.5px; opacity: .55; line-height: 1.6; }
+			a { color: #7aa2c8; }
+		</style>
+	</head>
+	<body>
+		<div class="wrap">
+			<header>
+				<img src="icon.png" alt="wesktop logo">
+				<div>
+					<h1>wesktop — live examples</h1>
+					<div class="sub">Runnable demos compiled to WebAssembly — no install, they run in
+						your browser. First load downloads ≈35&nbsp;MB per demo. Built on
+						<a href="https://fyne.io">Fyne</a>; personal project, shipped as-is.</div>
+				</div>
+			</header>
+
+			<div class="grid">
+				<a class="card" href="examples/widgets/">
+					<img src="examples/widgets/icon.png" alt="">
+					<div><b>Widgets</b><span>Every wesktop widget in one tabbed bench — MiniWidget, Ribbon, SideBar, pickers, theming.</span><i>≈35 MB</i></div>
+				</a>
+				<a class="card" href="examples/layouts/">
+					<img src="examples/layouts/icon.png" alt="">
+					<div><b>Layouts</b><span>Visual harness for the GiveUpLast*/Expanding/Boxed layout family.</span><i>≈35 MB</i></div>
+				</a>
+				<a class="card" href="examples/listablesearchable/">
+					<img src="examples/listablesearchable/icon.png" alt="">
+					<div><b>Searchable list</b><span>Model-driven search + list with worker publishes and the actions menu.</span><i>≈35 MB</i></div>
+				</a>
+				<a class="card" href="examples/mainwindow/">
+					<img src="examples/mainwindow/icon.png" alt="">
+					<div><b>Application shell</b><span>The full MainWindow: ribbon tabs, side rail, status/progress bar.</span><i>≈35 MB</i></div>
+				</a>
+				<a class="card" href="examples/formgen/">
+					<img src="examples/formgen/icon.png" alt="">
+					<div><b>Form generator</b><span>Interactive FormGenUtility test bench (FG1..FG17 + event log).</span><i>≈35 MB</i></div>
+				</a>
+				<a class="card" href="examples/worker/">
+					<img src="examples/worker/icon.png" alt="">
+					<div><b>Worker round trip</b><span>The minimalist FormGen ⇄ worker ⇄ UI loop — zero plumbing in the demo.</span><i>≈35 MB</i></div>
+				</a>
+				<a class="card" href="examples/platform/">
+					<img src="examples/platform/icon.png" alt="">
+					<div><b>Platform frame</b><span>Clipboard, file picker, PNG save — where raw Fyne cannot go on wasm.</span><i>≈35 MB</i></div>
+				</a>
+			</div>
+
+			<footer>
+				Site: {{VERSION}} ({{SHA}}) · rebuilt from the repo by the Pages workflow.<br>
+				Source and docs: <a href="https://github.com/acs48/wesktop">github.com/acs48/wesktop</a> ·
+				WebGL required; keep this tab focused for clipboard demos.
+			</footer>
+		</div>
+	</body>
+</html>

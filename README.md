@@ -871,12 +871,21 @@ wesktop keeps its WASM and native builds in sync through build-tag-separated
 files (clipboard, picker, save). To produce a browser bundle:
 
 ```bash
-GOOS=js GOARCH=wasm go build -o web/app.wasm ./example_widgets
+GOOS=js GOARCH=wasm go build -o site/app.wasm ./example_widgets
 ```
 
-Then serve `app.wasm` together with Fyne's `wasm_exec.js` (copy it with
-`cp "$(go env GOROOT)/misc/wasm/wasm_exec.js" web/`). The same code also builds
-for a native desktop target with a plain `go build`.
+Then serve `app.wasm` together with Go's `wasm_exec.js` (copy it with
+`cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" site/`) and a small index.html
+that instantiates it — the per-example bundles `fyne serve` generates are a
+good template. The same code also builds for a native desktop target with a
+plain `go build`.
+
+### Live demo site
+
+Selected examples are compiled to wasm and published as a static site via
+GitHub Pages (Actions deploys — the binaries never enter the repository).
+Rebuild locally with `bash web/build.sh` (output in the gitignored
+`web/dist/`); the Pages workflow runs on release tags and manual dispatch.
 
 ---
 
