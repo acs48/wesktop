@@ -140,7 +140,7 @@ func main() {
     mw.AddRibbonTab(ribbon.GetTabItem())
 
     mw.Window.Resize(fyne.NewSize(800, 600))
-    mw.Window.ShowAndRun()
+    mw.ShowAndRun()
 }
 ```
 
@@ -568,15 +568,40 @@ the callback (submenu-open replaces activation, matching the Ribbon).
 
 #### MainWindow
 
-A pre-built application shell with ribbon tabs, sidebar with mini widgets, and
-dual status/message bars.
+A ready-made application shell: top ribbon tab bar, a content area whose tabs
+each pair a mini-widget `SideBar` rail with your content, and a bottom
+status/message/progress bar. You add the content; the frame layout is fixed.
 
 ```go
 mw := wesktop.NewMainWindow(a, "My App")
-mw.AddRibbonTab(ribbon.GetTabItem())
-mw.AddLeftTab("Panel", theme.HomeIcon(), []*MiniWidget{mw1, mw2}, content)
-mw.StatusString.Set("Ready")
+
+// Ribbon tab: a Ribbon's TabItem. Passing mw.StatusString as the ribbon's
+// toolTipper shows hovered action descriptions in the bottom bar.
+mw.AddRibbonTab(wesktop.NewRibbonFromActionItem(actions, 60, 20, 2, 2,
+    mw.StatusString, mw.Window).GetTabItem())
+
+// Content tab: the returned handle is the ONLY way to reach the rail, the
+// divider and the tab afterwards.
+tab := mw.AddLeftTab("Panel", theme.HomeIcon(), []*MiniWidget{mw1, mw2}, content)
+tab.Sidebar.AddWidget(mw3)   // manage panels any time (RemoveWidget/Rebuild/…)
+tab.Split.SetOffset(0.25)    // rail/content ratio, default 0.5 — use SetOffset,
+                             // not the raw Offset field, from a live handler
+mw.SelectLeftTab(tab.TabItem) // tab selection/removal go through the TabItem
+
+mw.SetStatus("Ready") // SetMessage/SetProgress likewise safe from ANY goroutine
+mw.ShowAndRun()
 ```
+
+Contracts: **threading** — `SetStatus`/`SetMessage`/`SetProgress` are safe from
+any goroutine (the binding marshals the refresh through `fyne.Do`); everything
+structural (tab add/replace, `Sidebar`/`Split` management) is UI-goroutine
+only. **Ownership** — the shell never disposes anything you put in it;
+MiniWidgets must be detached from the rail (`tab.Sidebar.RemoveWidget`)
+BEFORE the caller disposes them. **Shape** — `AddLeftTab` with no panels
+starts the rail hidden; icon tabs show icon AND text; a nil tab/content fails
+fast with a guard panic; `ProgressFrac` clamps visually to 0..1; the
+`MainWindowConfig` family is reserved for the planned `NewMainWindowFromConfig`
+(P2-2) and currently unused. Dedicated runnable bench: `example_mainwindow`.
 
 #### FormGenUtility
 
@@ -883,6 +908,7 @@ Each example can be run independently:
 |---------|---------|
 | Layouts | `go run ./example_layouts` |
 | Widgets | `go run ./example_widgets` |
+| Application shell (MainWindow) | `go run ./example_mainwindow` |
 | FlexButton | `go run ./example_flexbutton` |
 | Ribbon | `go run ./example_ribbon` |
 | Native menus from one tree | `go run ./example_menu` |

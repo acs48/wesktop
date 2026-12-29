@@ -119,8 +119,10 @@ var (
 // call multiple times, from any goroutine) unsubscribes and frees the header
 // buttons, the header label and the CURRENTLY installed content (the
 // constructor one or the latest SetContent one; content REPLACED by
-// SetContent stays the caller's). Blocks built for you by a Ribbon or SideBar
-// are owned by them; call Dispose only on trees you detach for good.
+// SetContent stays the caller's). Blocks a Ribbon built internally for you
+// are owned by it; a SideBar never BUILDS panels — the MiniWidgets it holds
+// are the ones you handed it and stay caller-owned (detach via
+// SideBar.RemoveWidget BEFORE disposing them).
 type MiniWidget struct {
 	widget.DisableableWidget
 

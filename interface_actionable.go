@@ -14,8 +14,9 @@ import (
 
 // Actionable is the small interface binding an object to an ActionItem tree
 // and a canvas: GetActions returns the tree root, GetCanvas the canvas for
-// popups/tooltips. wesktop's consumer is MainWindow, whose Menu field holds
-// one (the window menu surface).
+// popups/tooltips. It lets caller code expose a managed action surface
+// generically; inside wesktop the (not-yet-wired, P2-2) RibbonTabConfig.Menu
+// field is its declared consumer slot.
 //
 // Example:
 //

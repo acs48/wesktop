@@ -68,6 +68,13 @@ type sideBarHooks struct {
 // safe from a publisher's goroutine. A bound MiniWidget marshals its own apply
 // onto the UI goroutine, so drive model changes through the item and then call
 // Rebuild from the UI goroutine.
+//
+// Visibility policy: the rail exists only to show panels — a SideBar starts
+// hidden when built empty, AddWidget shows it when the model leaves empty, and
+// RemoveWidget hides it again when the last panel detaches. An explicit
+// caller Show/Hide holds until the next model change (a manually hidden rail
+// re-shows itself with the next AddWidget — see the MainWindow left-tab
+// contract).
 type SideBar struct {
 	widget.BaseWidget
 
@@ -92,7 +99,8 @@ type SideBar struct {
 }
 
 // NewSideBar creates a sidebar pre-populated with widgets (they may be empty,
-// added later with AddWidget). The widgets stay caller-owned; see the SideBar
+// added later with AddWidget — an empty sidebar starts hidden, see the
+// visibility policy). The widgets stay caller-owned; see the SideBar
 // type doc for the ownership and threading contract.
 func NewSideBar(widgets ...*MiniWidget) *SideBar {
 	sb := &SideBar{
@@ -102,6 +110,9 @@ func NewSideBar(widgets ...*MiniWidget) *SideBar {
 	}
 	sb.ExtendBaseWidget(sb)
 	sb.AddWidget(widgets...)
+	if len(sb.mObjects) == 0 {
+		sb.Hide() // the rail exists only to show panels (MW-arc policy)
+	}
 	return sb
 }
 
@@ -121,8 +132,10 @@ func (sb *SideBar) MinSize() fyne.Size {
 // inert and cannot chain the callbacks twice. For each newly attached widget
 // SideBar saves its OnMinimize/OnMoveUp/OnMoveDown, wraps them so the caller's
 // callback fires first and the sidebar then reorders/rebuilds, and applies the
-// current EnableMoveWidget visibility. Triggers a structural rebuild. UI
-// goroutine only.
+// current EnableMoveWidget visibility. When the model goes from empty to
+// non-empty the rail shows itself (visibility follows the panel set — an
+// explicit caller Hide holds only until the next model change). Triggers a
+// structural rebuild. UI goroutine only.
 func (sb *SideBar) AddWidget(widgets ...*MiniWidget) {
 	added := false
 	for _, o := range widgets {
@@ -143,6 +156,10 @@ func (sb *SideBar) AddWidget(widgets ...*MiniWidget) {
 		return
 	}
 	logutil.Debug("sidebar", "AddWidget: model size %d", len(sb.mObjects))
+	if !sb.Visible() {
+		sb.Show() // visibility follows the panel set: an attached rail shows
+		logutil.Debug("sidebar", "rail shown with %d panels", len(sb.mObjects))
+	}
 	sb.fullRefresh = true
 	sb.Refresh()
 }
@@ -151,8 +168,9 @@ func (sb *SideBar) AddWidget(widgets ...*MiniWidget) {
 // OnMinimize/OnMoveUp/OnMoveDown are unwrapped back to the originals it had
 // when attached, so tapping its buttons afterwards no longer reaches the
 // sidebar. Removal does NOT dispose the widget or its content (MiniWidgets are
-// caller-owned). Widgets not present in the sidebar are ignored. Triggers a
-// structural rebuild. UI goroutine only.
+// caller-owned). Widgets not present in the sidebar are ignored. Removing the
+// last panel hides the rail again (visibility follows the panel set).
+// Triggers a structural rebuild. UI goroutine only.
 func (sb *SideBar) RemoveWidget(widgets ...*MiniWidget) {
 	removed := false
 	for _, o := range widgets {
@@ -183,6 +201,10 @@ func (sb *SideBar) RemoveWidget(widgets ...*MiniWidget) {
 		return
 	}
 	logutil.Debug("sidebar", "RemoveWidget: model size %d", len(sb.mObjects))
+	if len(sb.mObjects) == 0 {
+		sb.Hide() // an empty rail is a gutter, not content
+		logutil.Debug("sidebar", "rail hidden (last panel detached)")
+	}
 	sb.fullRefresh = true
 	sb.Refresh()
 }

@@ -557,3 +557,37 @@ func BenchmarkSideBarInvalidateNoop(b *testing.B) {
 		sb.Refresh()
 	}
 }
+
+// Post-review pin (2026-12-28, MainWindow arc MW9): rail visibility follows
+// the panel set — empty ctor starts hidden, AddWidget shows on the
+// empty→non-empty edge, RemoveWidget hides again on the last detach. A manual
+// caller Hide holds until the next model change (re-show on AddWidget).
+func TestSBVisibilityFollowsPanelSet(t *testing.T) {
+	c := sbHarness(t)
+
+	empty := NewSideBar()
+	if empty.Visible() {
+		t.Fatal("an empty sidebar must start hidden")
+	}
+
+	p := sbPanel("P", c, nil, nil, nil)
+	empty.AddWidget(p)
+	if !empty.Visible() {
+		t.Fatal("the first panel must show the rail (invisible-panel trap)")
+	}
+
+	empty.RemoveWidget(p)
+	if empty.Visible() {
+		t.Fatal("removing the last panel must hide the rail")
+	}
+
+	pre := NewSideBar(sbPanel("Q", c, nil, nil, nil))
+	if !pre.Visible() {
+		t.Fatal("a populated sidebar must start visible")
+	}
+	pre.Hide()
+	pre.AddWidget(sbPanel("R", c, nil, nil, nil))
+	if !pre.Visible() {
+		t.Fatal("a manual Hide holds only until the next model change")
+	}
+}
