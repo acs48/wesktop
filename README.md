@@ -14,6 +14,7 @@ a personal project — used on few personal projects so far — and is published
 here for anyone to use.
 
 [![CI](https://github.com/acs48/wesktop/actions/workflows/ci.yml/badge.svg)](https://github.com/acs48/wesktop/actions/workflows/ci.yml)
+[![Live demo](https://img.shields.io/badge/Live%20demo%20(WASM)-%E2%96%B6%20GitHub%20Pages-4c1?style=flat)](https://acs48.github.io/wesktop/)
 [![Go Reference](https://pkg.go.dev/badge/github.com/acs48/wesktop.svg)](https://pkg.go.dev/github.com/acs48/wesktop)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -881,6 +882,9 @@ good template. The same code also builds for a native desktop target with a
 plain `go build`.
 
 ### Live demo site
+
+**▶ [Open the live demo — acs48.github.io/wesktop](https://acs48.github.io/wesktop/)**
+(first visit ≈37 MB, WebGL required; needs a browser tab you can focus).
 
 The toolkit's showcase — `example_app` — is a single wasm build published as a
 static site via GitHub Pages (Actions deploys; the binary never enters the
