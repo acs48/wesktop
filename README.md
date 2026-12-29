@@ -661,6 +661,28 @@ private copies with `fgu.GetData(i)` / `fgu.CopyOut(i, &dest)` /
 the copy. `OnSubmit` keeps working unchanged alongside it. Contract: the
 godoc §DataConnector mode.
 
+#### Platform frame — clipboard, picker, save
+
+The single entry points for copy/paste, file open and PNG save that behave
+on BOTH wasm and desktop — raw Fyne cannot do this on wasm (its file dialogs
+there are silent no-ops that never invoke the callback, and its clipboard
+panics the module when `navigator.clipboard` is missing, e.g. over plain
+HTTP). `wesktop.CopyText(text, cb)` / `wesktop.PasteText(cb)` report every
+outcome through `cb` (sentinels `ErrClipboardUnavailable`,
+`ErrClipboardAccessDenied`, `ErrClipboardEmpty`); `wesktop.IsClipboardAvailable()`
+probes the insecure-context limit up front. `wesktop.ShowNativeFilePicker`
+delivers the picked file as a `fyne.URIReadCloser` — read failures fire the
+callback with an error; browser cancel cannot be detected and fires nothing
+(the same observable contract as desktop's cancel handling; `WithDone` adds
+a mirror callback). `wesktop.SaveImageToFile` shows the native dialog on
+desktop and triggers a blob download on wasm; `SaveImageToFileWithDone`
+reports capture/write failures to the caller, and the `SaveImageToFileAs`
+family names the file (dialog pre-fill on desktop, download name on wasm).
+All frame calls run on the UI
+goroutine; wasm callbacks are dispatched to it via `fyne.Do` (picker `cb`
+excepted: browser goroutine, docs say so). Runnable bench + WASM checklist:
+`example_platform`.
+
 ### Data Connector
 
 The `dataconnector` subpackage provides the publisher/listener pattern that
@@ -915,6 +937,7 @@ Each example can be run independently:
 | Model-driven searchable list | `go run ./example_listablesearchable` |
 | Form Generator | `go run ./example_formgen` |
 | FormGenWorker round trip | `go run ./example_worker` |
+| Platform frame (clipboard/picker/save) | `go run ./example_platform` |
 | DateTimePicker | `go run ./example_datetimepicker` |
 | Dashboards | `go run ./example_dashboards` |
 

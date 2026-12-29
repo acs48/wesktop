@@ -61,6 +61,10 @@ jobs:
           cache: true
       - name: GOOS=js GOARCH=wasm build (library + examples)
         run: GOOS=js GOARCH=wasm go build ./...
+      # The js halves of the platform frame (clipboard/picker/save) are only
+      # type-checked here — the native lint/test jobs never see them (PF-M2).
+      - name: GOOS=js GOARCH=wasm vet
+        run: GOOS=js GOARCH=wasm go vet ./...
 
   lint:
     name: Lint
