@@ -882,10 +882,13 @@ plain `go build`.
 
 ### Live demo site
 
-Selected examples are compiled to wasm and published as a static site via
-GitHub Pages (Actions deploys — the binaries never enter the repository).
-Rebuild locally with `bash web/build.sh` (output in the gitignored
-`web/dist/`); the Pages workflow runs on release tags and manual dispatch.
+The toolkit's showcase — `example_app` — is a single wasm build published as a
+static site via GitHub Pages (Actions deploys; the binary never enters the
+repository). It is a MainWindow shell whose left tabs host the seven big
+examples (Widgets, Layouts, Searchable list, FormGen, Worker, Platform,
+Shell), so the whole demo is one ≈37 MB download. Rebuild locally with
+`bash web/build.sh` (output in the gitignored `web/dist/`); the Pages workflow
+runs on release tags and manual dispatch.
 
 ---
 
@@ -937,6 +940,7 @@ Each example can be run independently:
 
 | Example | Command |
 |---------|---------|
+| **The app** — all demos in one shell | `go run ./example_app` |
 | Layouts | `go run ./example_layouts` |
 | Widgets | `go run ./example_widgets` |
 | Application shell (MainWindow) | `go run ./example_mainwindow` |

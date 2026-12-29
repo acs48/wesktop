@@ -2,6 +2,10 @@
 # Build the GitHub Pages demo site into web/dist (gitignored — never commit
 # the .wasm files into the module repo; CI renders and uploads this output).
 #
+# The site is ONE app: example_app, a MainWindow shell whose left tabs host
+# all seven published demos — a single ~37 MB download instead of one per
+# example. It is served directly at the site root (no launcher).
+#
 # Usage (from the repo root):  bash web/build.sh
 # Env overrides:               SITE_SHA / SITE_VERSION (used by CI)
 set -euo pipefail
@@ -11,33 +15,21 @@ OUT="web/dist"
 SHA="${SITE_SHA:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}"
 VERSION="${SITE_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
 
-# Owner-selected marquee set (full list lives in the README examples table).
-EXAMPLES="widgets layouts listablesearchable mainwindow formgen worker platform"
-
 rm -rf "$OUT"
-mkdir -p "$OUT/examples"
+mkdir -p "$OUT"
 
-# Shared assets at the site root.
 cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$OUT/wasm_exec.js"
-cp "example_widgets/Icon.png" "$OUT/icon.png"
+cp "example_app/Icon.png" "$OUT/icon.png"
 
-# Launcher.
-sed -e "s|{{VERSION}}|$VERSION|g" -e "s|{{SHA}}|$SHA|g" \
-    web/index.template.html > "$OUT/index.html"
+echo "building app..."
+GOOS=js GOARCH=wasm go build -trimpath -o "$OUT/app.wasm" ./example_app
 
-for ex in $EXAMPLES; do
-  dir="example_$ex"
-  out="$OUT/examples/$ex"
-  mkdir -p "$out"
-  echo "building $ex..."
-  GOOS=js GOARCH=wasm go build -trimpath -o "$out/$ex.wasm" "./$dir"
-  cp "$dir/Icon.png" "$out/icon.png"
-  sed -e "s|{{TITLE}}|$ex|g" \
-      -e "s|{{VERSION}}|$VERSION|g" \
-      -e "s|{{SHA}}|$SHA|g" \
-      -e "s|{{WASM}}|$ex.wasm?v=$SHA|g" \
-      web/example.template.html > "$out/index.html"
-done
+sed -e "s|{{TITLE}}|wesktop — live examples|g" \
+    -e "s|{{VERSION}}|$VERSION|g" \
+    -e "s|{{SHA}}|$SHA|g" \
+    -e "s|{{WASM}}|app.wasm?v=$SHA|g" \
+    -e "s|{{HOME}}|<a class=\"home\" href=\"https://github.com/acs48/wesktop\">wesktop on GitHub</a>|g" \
+    web/example.template.html > "$OUT/index.html"
 
-echo "site built: $OUT"
+echo "site built: $OUT (single app: example_app)"
 du -sh "$OUT"
