@@ -55,7 +55,7 @@
 				if (!webgl_support()) { fail("WebGL is not supported in this browser"); return; }
 				if (!window.WebAssembly) { fail("WebAssembly is not supported in this browser"); return; }
 
-				async_load("../../wasm_exec.js?v={{SHA}}", function () {
+				async_load("{{WASMEXEC}}", function () {
 					// WebAssembly.instantiateStreaming is not currently available in Safari
 					if (WebAssembly && !WebAssembly.instantiateStreaming) { // polyfill
 						WebAssembly.instantiateStreaming = async (resp, importObject) => {
