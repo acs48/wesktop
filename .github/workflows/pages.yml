@@ -1,8 +1,12 @@
 name: Pages
 
-# The wasm demo site (~250 MB per deploy) is deliberately NOT built on every
-# push — the workflow dispatches manually and on release tags. One-time setup:
-# Settings → Pages → Build and deployment → Source: GitHub Actions.
+# The wasm demo site (single app, ~40 MB per deploy) is deliberately NOT built
+# on every push — the workflow dispatches manually and on release tags.
+# One-time setup: Settings → Pages → Build and deployment → Source: GitHub
+# Actions. NOTE (v0.0.22 deploy failure): GitHub's github-pages environment is
+# created with "Deployment branches and tags" = default branch ONLY — tag
+# deploys are rejected until Settings → Environments → github-pages allows the
+# tag pattern v* (branch dispatch always works).
 
 on:
   workflow_dispatch:
